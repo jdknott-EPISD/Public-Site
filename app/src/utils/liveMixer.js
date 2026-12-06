@@ -240,6 +240,18 @@ export class StudioMixer {
     this.audioOut = this.audio.createMediaStreamDestination();
     this.micGain = this.audio.createGain();
     this.micGain.connect(this.audioOut);
+    // Microphone volume (1 = as it comes in, up to 10 = ten times louder), before the mute.
+    // A limiter after it keeps the loudest moments just under full scale, so turning it up
+    // makes quiet speech louder instead of crackling.
+    this.micBoost = this.audio.createGain();
+    this.micLimiter = this.audio.createDynamicsCompressor();
+    this.micLimiter.threshold.value = -3;
+    this.micLimiter.knee.value = 0;
+    this.micLimiter.ratio.value = 20;
+    this.micLimiter.attack.value = 0.002;
+    this.micLimiter.release.value = 0.15;
+    this.micBoost.connect(this.micLimiter);
+    this.micLimiter.connect(this.micGain);
     this.micAnalyser = this.audio.createAnalyser();
     this.micAnalyser.fftSize = 512;
     this.micGain.connect(this.micAnalyser);
@@ -334,11 +346,13 @@ export class StudioMixer {
     }
     if (stream && stream.getAudioTracks().length > 0) {
       this.micSource = this.audio.createMediaStreamSource(stream);
-      this.micSource.connect(this.micGain);
+      this.micSource.connect(this.micBoost);
     }
   }
 
   setMicMuted(muted) { this.micGain.gain.value = muted ? 0 : 1; }
+
+  setMicVolume(v) { this.micBoost.gain.value = v; }
 
   // Music goes into the stream only (it isn't played out loud in the room)
   playMusic(url, { loop = true } = {}) {

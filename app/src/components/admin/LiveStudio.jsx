@@ -247,7 +247,29 @@ const SceneForm = ({ scene, scenes, backgrounds, videos, onSave, onDelete, onClo
 
 // ---------- Device settings ----------
 
-const SettingsModal = ({ devices, cameraId, micId, onCamera, onMic, mirror, onMirror, onClose }) => (
+// Microphone volume (control.micVolume, shared, so a co-host can turn it up): 1 = normal, up to 10.
+// Moves at once here; saved a moment after the slider stops, not on every step of a drag.
+const MicVolumeSlider = ({ value, onChange }) => {
+  const [v, setV] = useState(value);
+  const timer = useRef(null);
+  useEffect(() => { if (!timer.current) setV(value); }, [value]);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const change = (n) => {
+    setV(n);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => { timer.current = null; onChange(n); }, 200);
+  };
+  return (
+    <div className="flex items-center gap-3">
+      <input type="range" min="0.25" max="10" step="0.05" value={v} onChange={(e) => change(Number(e.target.value))}
+        className="w-full accent-church-blue" aria-label="Microphone volume" />
+      <span className="w-12 text-right text-sm tabular-nums text-white/80">{Math.round(v * 100)}%</span>
+      <button type="button" onClick={() => change(1)} className="text-xs text-white/60 hover:text-white hover:underline whitespace-nowrap">Reset</button>
+    </div>
+  );
+};
+
+const SettingsModal = ({ devices, cameraId, micId, onCamera, onMic, micVolume, onMicVolume, mirror, onMirror, onClose }) => (
   <Modal title="Camera and microphone" onClose={onClose} onSubmit={onClose} submitLabel="Done">
     <Field label="Camera">
       <select value={cameraId} onChange={(e) => onCamera(e.target.value)} className={darkInput}>
@@ -260,6 +282,9 @@ const SettingsModal = ({ devices, cameraId, micId, onCamera, onMic, mirror, onMi
         <option value="" className="text-black">Default microphone</option>
         {devices.mics.map((d, i) => <option key={d.deviceId || i} value={d.deviceId} className="text-black">{d.label || `Microphone ${i + 1}`}</option>)}
       </select>
+    </Field>
+    <Field label="Microphone volume" hint="Turn it up if viewers can barely hear. Watch the meter on the microphone button: if it sits at the top all the time, turn it down a little (a limiter stops crackling, but too much makes the room noise loud too). A co-host can change it too.">
+      <MicVolumeSlider value={micVolume} onChange={onMicVolume} />
     </Field>
     <label className="flex items-start gap-3 text-sm text-white/80">
       <input type="checkbox" checked={mirror} onChange={(e) => onMirror(e.target.checked)} className="mt-0.5 w-4 h-4 accent-church-blue" />
@@ -538,7 +563,7 @@ const LiveStudio = () => {
   };
 
   const { library, assets, saveList } = useStudioLibrary();
-  const { control, updateControl } = useStudioControl(uid);
+  const { control, updateControl, loaded: controlLoaded } = useStudioControl(uid);
   const [searchParams, setSearchParams] = useSearchParams();
 
   // Automatic setup (YouTube, Facebook): whether each is switched on (functions .env) and connected
@@ -554,6 +579,7 @@ const LiveStudio = () => {
   const [micId, setMicId] = useState('');
   const [cameraOn, setCameraOn] = useState(true);
   const [micMuted, setMicMuted] = useState(false);
+  const micPeakRef = useRef(0);
   // Flip the camera left-to-right (remembered on this computer)
   const [mirrorCamera, setMirrorCamera] = useState(() => { try { return localStorage.getItem('studioMirror') === '1'; } catch { return false; } });
   const changeMirror = (on) => {
@@ -562,7 +588,8 @@ const LiveStudio = () => {
   };
   const [sharing, setSharing] = useState(false);
   const [showPhone, setShowPhone] = useState(false);
-  const phone = usePhoneCamera(uid, streamer);
+  const setPhoneToken = useCallback((t) => updateControl({ phoneToken: t }), [updateControl]);
+  const phone = usePhoneCamera(uid, streamer, { token: control.phoneToken, setToken: setPhoneToken, loaded: controlLoaded });
   const phoneLive = !!phone.stream;
   // The phone's microphone: sent only if turned on at the phone; the studio can mute it (on its own,
   // not with the computer's microphone). Scenes that turn the microphone off silence it too.
@@ -631,7 +658,9 @@ const LiveStudio = () => {
 
     let frame;
     const meter = () => {
-      if (meterRef.current) meterRef.current.style.height = `${Math.round(m.micLevel() * 100)}%`;
+      const level = m.micLevel();
+      if (meterRef.current) meterRef.current.style.height = `${Math.round(level * 100)}%`;
+      micPeakRef.current = Math.max(micPeakRef.current, level); // the loudest since the last preview, for co-hosts
       if (phoneMeterRef.current) phoneMeterRef.current.style.height = `${Math.round(m.phoneLevel() * 100)}%`;
       frame = requestAnimationFrame(meter);
     };
@@ -867,6 +896,9 @@ const LiveStudio = () => {
   // A scene can turn the mic or camera off while it's on screen (the buttons stay as they are).
   // The camera keeps running, just hidden, so it's back at once on the next scene.
   useEffect(() => { mixer?.setMicMuted(micMuted || sceneMicOff); }, [mixer, micMuted, sceneMicOff]);
+  const micVolume = Math.min(10, Math.max(0.25, Number(control.micVolume) || 1));
+  const changeMicVolume = useCallback((v) => updateControl({ micVolume: v }), [updateControl]);
+  useEffect(() => { mixer?.setMicVolume(micVolume); }, [mixer, micVolume]);
   useEffect(() => { mixer?.setPhoneMuted(phoneMicMuted || sceneMicOff); }, [mixer, phoneMicMuted, sceneMicOff]);
   useEffect(() => {
     sceneCameraOffRef.current = sceneCameraOff;
@@ -943,12 +975,15 @@ const LiveStudio = () => {
     small.height = 270;
     const post = () => {
       small.getContext('2d').drawImage(mixer.canvas, 0, 0, small.width, small.height);
+      const peakNow = micPeakRef.current;
+      micPeakRef.current = 0;
       postMonitor({
         image: small.toDataURL('image/jpeg', 0.6),
         sharing,
         phone: phoneLive,
         cameraOn: cameraOn && !sceneCameraOff,
         micMuted: micMuted || sceneMicOff,
+        micPeak: Math.round(peakNow * 100) / 100,
         live: !!outRef.current,
         helper: helper ? { ok: !!helper.ok, outputs: helper.outputs || [] } : null,
         updatedBy: uid
@@ -1638,6 +1673,30 @@ const LiveStudio = () => {
                 </p>
               )
             )}
+            {!streamer && (
+              <div className="mt-4 flex justify-center">
+                <button onClick={() => setShowPhone(true)}
+                  className={`flex items-center gap-2 px-4 py-2 rounded-full text-sm transition ${monitorFresh && monitor.phone ? 'bg-church-blue text-white hover:brightness-110' : 'bg-white/10 hover:bg-white/20'}`}>
+                  <Icon d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z" className="w-5 h-5" />
+                  {monitorFresh && monitor.phone ? 'Phone camera connected' : 'Add a phone camera'}
+                </button>
+              </div>
+            )}
+            {!streamer && (
+              <div className="mt-4 mx-auto max-w-sm">
+                <p className="mb-1 text-xs text-white/60">Microphone volume on the streaming computer</p>
+                <MicVolumeSlider value={micVolume} onChange={changeMicVolume} />
+                {monitorFresh && typeof monitor.micPeak === 'number' && (
+                  <div className="mt-2 flex items-center gap-2 text-xs text-white/60" title="The loudest moment in the last few seconds. Green is good; if it's often red, turn it down or it will crackle.">
+                    <span>Loudest</span>
+                    <span className="flex-1 h-1.5 rounded-full bg-white/10 overflow-hidden">
+                      <span className={`block h-full ${monitor.micMuted ? 'bg-white/30' : monitor.micPeak >= 0.95 ? 'bg-red-500' : monitor.micPeak < 0.15 ? 'bg-amber-400' : 'bg-green-400'}`} style={{ width: `${Math.round(monitor.micPeak * 100)}%` }} />
+                    </span>
+                    <span className="w-24">{monitor.micMuted ? 'muted' : monitor.micPeak >= 0.95 ? 'too loud' : monitor.micPeak < 0.15 ? 'quiet' : 'good'}</span>
+                  </div>
+                )}
+              </div>
+            )}
             {streamer && phoneLive && phoneHasMic && !phoneMicMuted && !micMuted && !sceneMicOff && (
               <p className="mt-3 text-center text-xs text-amber-300">
                 The computer microphone and the phone microphone are both on. If they&apos;re in the same room, viewers may hear an echo: mute one of them.
@@ -1709,7 +1768,15 @@ const LiveStudio = () => {
         <GoLiveModal channels={selectedChannels} title={library?.stream?.title} onStart={startFromModal}
           onClose={() => setShowGoLive(false)} onChannels={() => { setShowGoLive(false); setPanel('channels'); }} />
       )}
-      {showPhone && streamer && <PhoneCameraModal phone={phone} onClose={() => setShowPhone(false)} />}
+      {showPhone && (
+        <PhoneCameraModal
+          phone={streamer ? { ...phone, ready: controlLoaded } : {
+            ...phone, ready: controlLoaded, remote: true,
+            // On a co-host computer, the streaming computer's preview says whether the phone is on
+            status: monitorFresh && monitor.phone ? 'connected' : 'waiting', phoneInfo: null
+          }}
+          onClose={() => setShowPhone(false)} />
+      )}
       {showStyle && (
         <StyleModal shape={control.cameraShape || 'rect'} cameraRadius={control.cameraRadius ?? 12} screenRadius={control.screenRadius ?? 12}
           layout={screenAvailable ? control.layout : 'camera'} placement={control.placement}
@@ -1717,6 +1784,7 @@ const LiveStudio = () => {
       )}
       {showSettings && (
         <SettingsModal devices={devices} cameraId={cameraId} micId={micId} onCamera={setCameraId} onMic={setMicId}
+          micVolume={micVolume} onMicVolume={changeMicVolume}
           mirror={mirrorCamera} onMirror={changeMirror} onClose={() => setShowSettings(false)} />
       )}
       {showHelperSetup && <HelperSetupModal onClose={() => setShowHelperSetup(false)} onCheck={checkHelper} />}

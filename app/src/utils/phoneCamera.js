@@ -39,11 +39,14 @@ const linkKey = (uid) => `kaStudioPhoneLink:${uid}`;
 const readToken = (uid) => { try { return localStorage.getItem(linkKey(uid)) || ''; } catch { return ''; } };
 const saveToken = (uid, token) => { try { if (token) localStorage.setItem(linkKey(uid), token); else localStorage.removeItem(linkKey(uid)); } catch { /* this visit only */ } };
 
-// Streaming computer side. Returns the link, the phone's picture (a MediaStream) once it's
-// connected, and what the phone says it's sending.
+// Returns the link, the phone's picture (a MediaStream) once it's connected, and what the phone
+// says it's sending. The link's token is shared (liveStudio/control.phoneToken), so a co-host can
+// show the QR code or make a new link; only the streaming computer (enabled) answers the phone.
+//   shared: { token, setToken, loaded }
 //   status: 'off' (no link yet) | 'waiting' (link made, no phone) | 'connecting' | 'connected'
-export const usePhoneCamera = (uid, enabled) => {
-  const [token, setToken] = useState(() => (uid ? readToken(uid) : ''));
+export const usePhoneCamera = (uid, enabled, shared) => {
+  const token = shared.token || '';
+  const setToken = shared.setToken;
   const [status, setStatus] = useState('off');
   const [stream, setStream] = useState(null);
   const [phoneInfo, setPhoneInfo] = useState(null);
@@ -51,7 +54,13 @@ export const usePhoneCamera = (uid, enabled) => {
   const pcRef = useRef(null);
   const answeredRef = useRef('');
 
-  useEffect(() => { if (uid) setToken(readToken(uid)); }, [uid]);
+  // A link made before it was shared (kept on this computer only): share it, so the phone that
+  // already has it keeps working
+  useEffect(() => {
+    if (!enabled || !uid || !shared.loaded || token) return;
+    const old = readToken(uid);
+    if (old) { setToken(old); saveToken(uid, ''); }
+  }, [enabled, uid, shared.loaded, token, setToken]);
 
   const closePeer = useCallback(() => {
     pcRef.current?.close();
@@ -111,15 +120,14 @@ export const usePhoneCamera = (uid, enabled) => {
 
   // Make the link the first time it's needed
   const ensureLink = useCallback(async () => {
-    if (!uid) return '';
+    if (!uid || !shared.loaded) return '';
     if (token) return token;
     const t = randomToken();
     setError('');
     await setDoc(phoneLinkDoc(t), { uid, createdAt: Date.now() });
-    saveToken(uid, t);
     setToken(t);
     return t;
-  }, [uid, token]);
+  }, [uid, token, shared.loaded, setToken]);
 
   // Turn the old link off and make another
   const newLink = useCallback(async () => {
@@ -128,11 +136,10 @@ export const usePhoneCamera = (uid, enabled) => {
     const t = randomToken();
     setError('');
     await setDoc(phoneLinkDoc(t), { uid, createdAt: Date.now() });
-    saveToken(uid, t);
     setToken(t);
     if (old) deleteDoc(phoneLinkDoc(old)).catch(() => {});
     return t;
-  }, [uid, token, closePeer]);
+  }, [uid, token, closePeer, setToken]);
 
   // Stop the phone that's connected now (the link keeps working)
   const disconnect = useCallback(() => {

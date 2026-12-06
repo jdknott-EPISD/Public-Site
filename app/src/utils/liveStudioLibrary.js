@@ -126,16 +126,20 @@ export const DEFAULT_CONTROL = {
   background: '',
   lowerThird: null,
   ticker: null,
-  qr: null
+  qr: null,
+  micVolume: 1, // the streaming computer's microphone volume: 1 = normal, up to 10
+  phoneToken: '' // the phone camera link (livePhoneLinks/<token>), shared so a co-host can show its QR code
 };
 
 const controlRef = () => doc(db, 'liveStudio', 'control');
 
 export const useStudioControl = (uid) => {
   const [control, setControl] = useState(DEFAULT_CONTROL);
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => onSnapshot(controlRef(), (snap) => {
     const data = snap.data() || {};
+    setLoaded(true);
     setControl(Object.fromEntries(Object.keys(DEFAULT_CONTROL).map((k) => [k, data[k] ?? DEFAULT_CONTROL[k]])));
   }, (error) => console.error('Error loading studio controls:', error)), []);
 
@@ -146,7 +150,7 @@ export const useStudioControl = (uid) => {
       .catch((error) => console.error('Error saving studio controls:', error));
   }, [uid]);
 
-  return { control, updateControl };
+  return { control, updateControl, loaded };
 };
 
 // ---------- On-air preview for co-hosts (liveStudio/monitor) ----------

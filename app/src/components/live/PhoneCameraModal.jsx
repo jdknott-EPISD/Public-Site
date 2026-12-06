@@ -16,9 +16,10 @@ const PhoneCameraModal = ({ phone, onClose }) => {
   const [error, setError] = useState('');
 
   useEffect(() => {
+    if (phone.link) return;
     phone.ensureLink().catch((e) => { console.error(e); setError('The link could not be made. Check your connection and try again.'); });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [phone.ready]);
 
   useEffect(() => {
     let cancelled = false;
@@ -51,7 +52,7 @@ const PhoneCameraModal = ({ phone, onClose }) => {
     <Modal title="Phone camera" onClose={onClose} onSubmit={onClose} submitLabel="Done" error={error || phone.error}>
       <p className="text-sm text-white/70">
         Scan this with your phone&apos;s camera (or send yourself the link). Tap <strong>Start camera</strong> on the phone,
-        and it shows up here as a second picture, next to or in place of a shared screen.
+        and it shows up {phone.remote ? 'on the streaming computer' : 'here'} as a second picture, next to or in place of a shared screen.
       </p>
       <div className="flex justify-center">
         {qr ? <img src={qr} alt="QR code for the phone camera link" className="w-52 h-52 rounded-lg bg-white p-2" /> : <div className="w-52 h-52 rounded-lg bg-white/5" />}
@@ -66,7 +67,7 @@ const PhoneCameraModal = ({ phone, onClose }) => {
         <span className={`w-2.5 h-2.5 rounded-full ${dot}`} /> {label}{info}
       </p>
       <p className="text-xs text-white/50">
-        Keep the phone on that page with the screen on. Anyone with this link can send a picture to your studio, so only share it with people you trust.
+        Keep the phone on that page with the screen on. The streaming computer needs the studio open for the phone to connect. Anyone with this link can send a picture to your studio, so only share it with people you trust.
         If the phone won&apos;t connect, try putting the phone and this computer on the same Wi-Fi network.
       </p>
       <div className="flex flex-wrap gap-2">
