@@ -20,7 +20,7 @@ rules_version = '2';
 //   liveStreamDestinations/{id}      where Live Studio streams to (YouTube, Facebook, ...)
 //   liveStreamKeys/{id}              each destination's stream key: write-only, read by Cloud Functions
 //   liveStream/state                 what is on air now, written only by the liveStream function
-//   liveStudio/library               saved scenes, lower thirds, ticker messages, QR codes, YouTube title/privacy
+//   liveStudio/library               saved scenes, lower thirds, ticker messages, QR codes, custom layouts, YouTube title/privacy
 //   privateYoutube/...               YouTube sign-in (refresh token): Cloud Functions only, closed to browsers
 //   publicLive/status                "we're live" flag the home page reads (public)
 //   liveStudio/control, /monitor     what's on screen now (shared with co-hosts), and a preview picture
@@ -234,7 +234,7 @@ service cloud.firestore {
       allow read: if isMember();
       allow write: if isMember() && (
                      (docId == 'library'
-                       && request.resource.data.keys().hasOnly(['scenes', 'lowerThirds', 'tickers', 'qrCodes', 'stream', 'updatedAt'])
+                       && request.resource.data.keys().hasOnly(['scenes', 'lowerThirds', 'tickers', 'qrCodes', 'layouts', 'stream', 'updatedAt'])
                        && (!('stream' in request.resource.data) || (request.resource.data.stream is map
                            && request.resource.data.stream.keys().hasOnly(['title', 'privacy', 'description'])
                            && request.resource.data.stream.get('title', '') is string && request.resource.data.stream.get('title', '').size() <= 100
@@ -243,7 +243,8 @@ service cloud.firestore {
                        && request.resource.data.get('scenes', []).size() <= 30
                        && request.resource.data.get('lowerThirds', []).size() <= 100
                        && request.resource.data.get('tickers', []).size() <= 50
-                       && request.resource.data.get('qrCodes', []).size() <= 30)
+                       && request.resource.data.get('qrCodes', []).size() <= 30
+                       && request.resource.data.get('layouts', []).size() <= 20)
                      || (docId == 'control'
                        && request.resource.data.keys().hasOnly(['sceneId', 'sceneEndsAt', 'layout', 'second', 'cameraSource', 'trioTurn', 'swap', 'clip', 'tickerSpeed', 'chatShown', 'cameraRadius', 'screenRadius', 'cameraShape', 'placement', 'logo', 'overlay', 'background', 'lowerThird', 'ticker', 'qr', 'micVolume', 'phoneToken', 'updatedAt', 'updatedBy']))
                      || (docId == 'monitor'
@@ -285,6 +286,31 @@ service cloud.firestore {
     // Phone camera links for Live Studio (app/src/utils/phoneCamera.js). The token (doc id, 40
     // random characters) is the secret: a phone with the link can read the doc and write its
     // offer, but nobody can list the links. Only members can make, change or delete them.
+    // Live preview for co-hosts (app/src/utils/cohostFeed.js): only the WebRTC handshake.
+    // A co-host writes an offer; the streaming computer (another member) writes the answer.
+    match /liveCohostFeeds/{feedId} {
+      allow read, delete: if isMember();
+      allow create: if isMember()
+                    && request.resource.data.uid == request.auth.uid
+                    && request.resource.data.keys().hasOnly(['uid', 'offer'])
+                    && request.resource.data.offer is map
+                    && request.resource.data.offer.keys().hasOnly(['id', 'sdp', 'at'])
+                    && request.resource.data.offer.sdp is string
+                    && request.resource.data.offer.sdp.size() < 30000;
+      allow update: if isMember()
+                    && request.resource.data.uid == resource.data.uid
+                    && request.resource.data.keys().hasOnly(['uid', 'offer', 'answer'])
+                    && (request.auth.uid == resource.data.uid || request.resource.data.offer == resource.data.offer)
+                    && (!('offer' in request.resource.data) || (request.resource.data.offer is map
+                        && request.resource.data.offer.keys().hasOnly(['id', 'sdp', 'at'])
+                        && request.resource.data.offer.sdp is string
+                        && request.resource.data.offer.sdp.size() < 30000))
+                    && (!('answer' in request.resource.data) || (request.resource.data.answer is map
+                        && request.resource.data.answer.keys().hasOnly(['id', 'sdp'])
+                        && request.resource.data.answer.sdp is string
+                        && request.resource.data.answer.sdp.size() < 30000));
+    }
+
     match /livePhoneLinks/{token} {
       allow get: if token.size() >= 32;
       allow create: if token.size() >= 32

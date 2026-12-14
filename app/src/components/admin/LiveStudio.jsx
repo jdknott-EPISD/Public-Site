@@ -15,8 +15,8 @@ import { collection, deleteDoc, doc, limitToLast, onSnapshot, orderBy, query } f
 import { httpsCallable } from 'firebase/functions';
 import { db, functions } from '../../firebase/config';
 import { useMemberAuth } from '../../context/MemberAuthContext';
-import { StudioMixer, LAYOUTS, WIDTH, HEIGHT, loadImage } from '../../utils/liveMixer';
-import { addVideo, isGifAsset, isVideoAsset, loadClip, newId, postMonitor, useStudioControl, useStudioLibrary, useStudioMonitor } from '../../utils/liveStudioLibrary';
+import { StudioMixer, LAYOUTS, WIDTH, HEIGHT, layoutGeometry, loadImage, trioOrder } from '../../utils/liveMixer';
+import { COUNTDOWN_FONTS, addVideo, countdownFont, isCustomLayout, isGifAsset, isVideoAsset, loadClip, newId, postMonitor, useStudioControl, useStudioLibrary, useStudioMonitor } from '../../utils/liveStudioLibrary';
 import { HelperStream, INSTALL_COMMAND, getHelperStatus } from '../../utils/streamHelper';
 import { usePhoneCamera } from '../../utils/phoneCamera';
 import { LocalRecorder, canPickFile, canRecord, canUseFolder, chooseRecordingsFolder, createRecordingFile, folderAllowed, formatBytes, getSavedFolder, pickRecordingFile, recordingName } from '../../utils/localRecorder';
@@ -24,6 +24,7 @@ import PhoneCameraModal from '../live/PhoneCameraModal';
 import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, rectSortingStrategy, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
+import { useCohostFeed, useCohostFeedSender } from '../../utils/cohostFeed';
 import {
   CaptionsPanel, ChatPanel, DestinationsPanel, Field, GraphicsPanel, Icon, ICONS, Modal, MusicPanel, QrPanel,
   darkInput, qrDataUrl
@@ -204,6 +205,30 @@ const SceneForm = ({ scene, scenes, backgrounds, videos, onSave, onDelete, onClo
         <ColorChoice label="Countdown numbers color" value={draft.numberColor || ''} onChange={(v) => set({ numberColor: v })} allowSame />
       )}
       {draft.kind === 'countdown' && (
+        <Field label="Countdown numbers size">
+          <div className="flex items-center gap-3">
+            <input type="range" min="0.5" max="2.5" step="0.05" value={Number(draft.numberSize) || 1} onChange={(e) => set({ numberSize: Number(e.target.value) })}
+              className="w-full accent-church-blue" aria-label="Countdown numbers size" />
+            <span className="w-12 text-right text-sm tabular-nums text-white/80">{Math.round((Number(draft.numberSize) || 1) * 100)}%</span>
+            <button type="button" onClick={() => set({ numberSize: 1 })} className="text-xs text-white/60 hover:text-white hover:underline whitespace-nowrap">Reset</button>
+          </div>
+          <p className="mt-1 text-xs text-white/50">
+            While this countdown is on screen you can also drag the numbers on the preview to move them, or drag a corner to resize them.
+            {draft.numberPos && <> <button type="button" onClick={() => set({ numberPos: null })} className="text-white/80 hover:text-white underline">Put them back in the middle</button></>}
+          </p>
+        </Field>
+      )}
+      {draft.kind === 'countdown' && (
+        <Field label="Countdown numbers font">
+          <div className="flex items-center gap-3">
+            <select value={draft.numberFont || ''} onChange={(e) => set({ numberFont: e.target.value })} className={darkInput}>
+              {COUNTDOWN_FONTS.map((f) => <option key={f.id} value={f.id} className="text-black">{f.label}</option>)}
+            </select>
+            <span className="shrink-0 text-3xl text-white" style={{ fontFamily: `"${countdownFont(draft.numberFont).family}", sans-serif`, fontWeight: countdownFont(draft.numberFont).weight }}>12:34</span>
+          </div>
+        </Field>
+      )}
+      {draft.kind === 'countdown' && (
         <>
           <Field label="Minutes"><input type="number" min="0.25" max="180" step="0.25" value={draft.minutes} onChange={(e) => set({ minutes: e.target.value })} className={darkInput} /></Field>
           <Field label="When it reaches zero, switch to">
@@ -247,7 +272,7 @@ const SceneForm = ({ scene, scenes, backgrounds, videos, onSave, onDelete, onClo
 
 // ---------- Device settings ----------
 
-// Microphone volume (control.micVolume, shared, so a co-host can turn it up): 1 = normal, up to 10.
+// Microphone volume (control.micVolume, shared, so a co-host can turn it up): 1 = normal, up to 20.
 // Moves at once here; saved a moment after the slider stops, not on every step of a drag.
 const MicVolumeSlider = ({ value, onChange }) => {
   const [v, setV] = useState(value);
@@ -261,7 +286,7 @@ const MicVolumeSlider = ({ value, onChange }) => {
   };
   return (
     <div className="flex items-center gap-3">
-      <input type="range" min="0.25" max="10" step="0.05" value={v} onChange={(e) => change(Number(e.target.value))}
+      <input type="range" min="0.25" max="20" step="0.05" value={v} onChange={(e) => change(Number(e.target.value))}
         className="w-full accent-church-blue" aria-label="Microphone volume" />
       <span className="w-12 text-right text-sm tabular-nums text-white/80">{Math.round(v * 100)}%</span>
       <button type="button" onClick={() => change(1)} className="text-xs text-white/60 hover:text-white hover:underline whitespace-nowrap">Reset</button>
@@ -530,13 +555,191 @@ const GoLiveModal = ({ channels, title, onStart, onClose, onChannels }) => {
   );
 };
 
-const LayoutIcon = ({ boxes }) => (
+// ---------- Custom layouts ----------
+// A custom layout is a list of boxes, each { source: camera|screen|phone, x, y, w, h, shape },
+// in fractions of the frame (the frame is 16:9, so a box with w === h is 16:9 too). Last on top.
+
+const SOURCE_LABELS = { camera: 'Camera', screen: 'Screen', phone: 'Phone' };
+const SNAP_X = 1 / 32;
+const SNAP_Y = 1 / 18;
+const MIN_BOX = 0.06;
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const round4 = (v) => Math.round(v * 10000) / 10000;
+
+// The boxes of a built-in layout, as a starting point for a custom one
+const boxesFromPreset = (layoutId, swap) => {
+  const preset = LAYOUTS.find((l) => l.id === layoutId) || LAYOUTS[0];
+  const cameraFirst = (layoutId === 'cameraPip') !== !!swap;
+  const sources = layoutId === 'camera' ? ['camera'] : layoutId === 'screen' ? ['screen']
+    : layoutId === 'trio' ? ['screen', 'camera', 'phone'] : cameraFirst ? ['camera', 'screen'] : ['screen', 'camera'];
+  return preset.boxes.map(([x, y, w, h], i) => ({ source: sources[i], x, y, w, h, shape: 'rect' }));
+};
+
+// Drawn over the preview while a layout is edited: a grid, and the boxes to move and resize.
+// Boxes snap to the grid; Alt (Option) moves freely, Shift keeps a box's shape while resizing.
+const LayoutEditor = ({ boxes, selected, onSelect, onChange, onRecord }) => {
+  const ref = useRef(null);
+  const [act, setAct] = useState(null); // { index, mode: move|nw|ne|sw|se, start, box, before }
+  const point = (e) => {
+    const r = ref.current.getBoundingClientRect();
+    return { px: (e.clientX - r.left) / r.width, py: (e.clientY - r.top) / r.height };
+  };
+  const down = (e, index, mode) => {
+    e.stopPropagation();
+    e.preventDefault();
+    ref.current.setPointerCapture(e.pointerId);
+    onSelect(index);
+    setAct({ index, mode, start: point(e), box: boxes[index], before: boxes });
+  };
+  const move = (e) => {
+    if (!act) return;
+    const { px, py } = point(e);
+    const dx = px - act.start.px;
+    const dy = py - act.start.py;
+    const snapX = (v) => (e.altKey ? v : Math.round(v / SNAP_X) * SNAP_X);
+    const snapY = (v) => (e.altKey ? v : Math.round(v / SNAP_Y) * SNAP_Y);
+    const b = act.box;
+    let next;
+    if (act.mode === 'move') {
+      next = { x: clamp(snapX(b.x + dx), 0, 1 - b.w), y: clamp(snapY(b.y + dy), 0, 1 - b.h), w: b.w, h: b.h };
+    } else {
+      let left = b.x;
+      let top = b.y;
+      let right = b.x + b.w;
+      let bottom = b.y + b.h;
+      if (act.mode.includes('w')) left = clamp(snapX(left + dx), 0, right - MIN_BOX);
+      if (act.mode.includes('e')) right = clamp(snapX(right + dx), left + MIN_BOX, 1);
+      if (act.mode.includes('n')) top = clamp(snapY(top + dy), 0, bottom - MIN_BOX);
+      if (act.mode.includes('s')) bottom = clamp(snapY(bottom + dy), top + MIN_BOX, 1);
+      if (e.shiftKey) {
+        // Keep the box's shape: the height follows the width
+        const h = Math.min((right - left) * (b.h / b.w), act.mode.includes('n') ? bottom : 1 - top);
+        const w = h * (b.w / b.h);
+        if (act.mode.includes('w')) left = right - w; else right = left + w;
+        if (act.mode.includes('n')) top = bottom - h; else bottom = top + h;
+      }
+      next = { x: left, y: top, w: right - left, h: bottom - top };
+    }
+    onChange(boxes.map((box, i) => (i === act.index ? { ...box, ...next } : box)));
+  };
+  const up = () => {
+    if (act && JSON.stringify(act.before[act.index]) !== JSON.stringify(boxes[act.index])) onRecord(act.before);
+    setAct(null);
+  };
+  const grid = 'rgba(255,255,255,0.12)';
+  return (
+    <div ref={ref} className="absolute inset-0 touch-none select-none z-10"
+      style={{ backgroundImage: `linear-gradient(to right, ${grid} 1px, transparent 1px), linear-gradient(to bottom, ${grid} 1px, transparent 1px)`, backgroundSize: `${100 / 16}% ${100 / 9}%` }}
+      onPointerDown={() => onSelect(null)} onPointerMove={move} onPointerUp={up} onPointerCancel={up}>
+      {boxes.map((b, i) => (
+        <div key={i} onPointerDown={(e) => down(e, i, 'move')}
+          className={`absolute cursor-move ${i === selected ? 'ring-2 ring-lime-400 bg-lime-400/10' : 'ring-1 ring-white/70 bg-white/5 hover:bg-white/10'} ${b.shape === 'circle' ? 'rounded-full' : 'rounded-sm'}`}
+          style={{ left: `${b.x * 100}%`, top: `${b.y * 100}%`, width: `${b.w * 100}%`, height: `${b.h * 100}%`, zIndex: i + 1 }}>
+          <span className="absolute left-2 bottom-2 px-1.5 py-0.5 rounded bg-black/65 text-xs font-medium pointer-events-none flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full" style={{ background: SOURCE_STYLE[b.source]?.color }} />{SOURCE_LABELS[b.source]}
+          </span>
+          {i === selected && ['nw', 'ne', 'sw', 'se'].map((c) => (
+            <span key={c} onPointerDown={(e) => down(e, i, c)} aria-hidden="true"
+              className="absolute w-4 h-4 rounded-full bg-lime-400 border-2 border-black"
+              style={{ [c[0] === 'n' ? 'top' : 'bottom']: -8, [c[1] === 'w' ? 'left' : 'right']: -8, cursor: c === 'nw' || c === 'se' ? 'nwse-resize' : 'nesw-resize' }} />
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+};
+
+// Each picture has its own color and symbol, so the camera, the shared screen and the phone are
+// easy to tell apart in the layout buttons and in the layout preview
+const PHONE_ICON = 'M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z';
+const SOURCE_STYLE = {
+  camera: { color: '#38bdf8', icon: ICONS.camera, name: 'Camera' },
+  screen: { color: '#34d399', icon: ICONS.screen, name: 'Shared screen' },
+  phone: { color: '#fbbf24', icon: PHONE_ICON, name: 'Phone' }
+};
+
+// Which two pictures a two-box layout shows (the phone can stand in for the webcam or the screen)
+const PICTURES = {
+  'screen-webcam': { cameraSource: 'webcam', second: 'screen' },
+  'screen-phone': { cameraSource: 'phone', second: 'screen' },
+  'phone-webcam': { cameraSource: 'webcam', second: 'phone' }
+};
+const PICTURE_CHOICES = [['screen-webcam', 'Screen + Camera'], ['screen-phone', 'Screen + Phone'], ['phone-webcam', 'Phone + Camera']];
+
+// The picture in each box of a built-in layout, in the order of its boxes (as layoutGeometry gives them)
+const layoutSources = (layoutId, { pictures = 'screen-webcam', swap = false, trioTurn = 0 } = {}) => {
+  if (layoutId === 'trio') return trioOrder(trioTurn);
+  const cam = pictures === 'screen-phone' ? 'phone' : 'camera';
+  const other = pictures === 'phone-webcam' ? 'phone' : 'screen';
+  if (layoutId === 'camera') return [cam];
+  if (layoutId === 'screen') return [other];
+  return (layoutId === 'cameraPip') !== !!swap ? [cam, other] : [other, cam];
+};
+
+// A layout's name, with "Phone" where the phone takes the camera's or the screen's place
+const labelFor = (label, pictures) => {
+  if (pictures === 'phone-webcam') return label.replace('Screen', 'Phone').replace('screen', 'phone');
+  if (pictures === 'screen-phone') return label.replace('Camera', 'Phone').replace('camera', 'phone');
+  return label;
+};
+
+const LayoutIcon = ({ boxes, sources = [] }) => (
   <span className="relative block w-14 h-8">
-    {boxes.map(([x, y, w, h], i) => (
-      <span key={i} className={`absolute rounded-sm ${i === 0 ? 'bg-white/35' : 'bg-white/60 ring-1 ring-[#2a2a2f]'}`}
-        style={{ left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${h * 100}%` }} />
-    ))}
+    {boxes.map(([x, y, w, h], i) => {
+      const st = SOURCE_STYLE[sources[i]];
+      return (
+        <span key={i} className={`absolute rounded-sm flex items-center justify-center ${i > 0 ? 'ring-1 ring-[#2a2a2f]' : ''} ${st ? '' : i === 0 ? 'bg-white/35' : 'bg-white/60'}`}
+          style={{ left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${h * 100}%`, ...(st ? { background: st.color, opacity: i === 0 && boxes.length > 1 && w >= 0.99 ? 0.55 : 0.9 } : {}) }}>
+          {st && w >= 0.3 && h >= 0.3 && (
+            <svg className="w-3 h-3 text-[#18181b]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d={st.icon} />
+            </svg>
+          )}
+        </span>
+      );
+    })}
   </span>
+);
+
+// What each color means, under the layout buttons
+const SourceLegend = () => (
+  <div className="mt-2 flex flex-wrap justify-center gap-x-4 gap-y-1 text-xs text-white/60" aria-hidden="true">
+    {Object.values(SOURCE_STYLE).map((st) => (
+      <span key={st.name} className="flex items-center gap-1.5">
+        <span className="w-3 h-2 rounded-sm" style={{ background: st.color }} /> {st.name}
+      </span>
+    ))}
+  </div>
+);
+
+// Drawn over the preview while a layout is previewed (before Set): a mock-up of the layout, each
+// box labeled with its picture. A picture that isn't on yet is a dashed placeholder.
+// boxes: [{ source, x, y, w, h, shape }] in canvas pixels
+const LayoutPreview = ({ boxes, available, onAir }) => (
+  <div className="absolute inset-0 z-30 bg-gradient-to-br from-[#10295e] to-[#0b1d44] select-none">
+    {boxes.map((b, i) => {
+      const st = SOURCE_STYLE[b.source];
+      const on = available[b.source];
+      const full = b.w >= WIDTH - 1 && b.h >= HEIGHT - 1;
+      const small = b.w < WIDTH * 0.2;
+      return (
+        <div key={i} className={`absolute flex flex-col items-center justify-center text-center overflow-hidden ${b.shape === 'circle' ? 'rounded-full' : full ? '' : 'rounded-lg'}`}
+          style={{
+            left: `${(b.x / WIDTH) * 100}%`, top: `${(b.y / HEIGHT) * 100}%`, width: `${(b.w / WIDTH) * 100}%`, height: `${(b.h / HEIGHT) * 100}%`,
+            background: `${st.color}${on ? '40' : '22'}`, border: `${full ? 0 : 3}px ${on ? 'solid' : 'dashed'} ${st.color}`,
+            boxShadow: full ? `inset 0 0 0 4px ${st.color}` : '0 4px 16px rgba(0,0,0,0.45)'
+          }}>
+          <svg className={small ? 'w-5 h-5' : 'w-8 h-8 sm:w-10 sm:h-10'} style={{ color: st.color }} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d={st.icon} />
+          </svg>
+          {!small && <span className="mt-1 text-xs sm:text-sm font-semibold" style={{ color: st.color }}>{st.name}</span>}
+          {!small && !on && <span className="text-[10px] sm:text-xs text-white/70">not connected yet</span>}
+        </div>
+      );
+    })}
+    <span className="absolute top-3 left-3 px-2 py-1 rounded bg-amber-400 text-[#18181b] text-xs font-bold tracking-wide">PREVIEW: NOT ON AIR</span>
+    <span className="absolute bottom-3 left-3 px-2 py-1 rounded bg-black/60 text-xs">Viewers still see: {onAir}</span>
+  </div>
 );
 
 // ---------- The studio ----------
@@ -601,6 +804,10 @@ const LiveStudio = () => {
   const [editingScene, setEditingScene] = useState(null);
   const [drag, setDrag] = useState(null); // dragging a box on the preview: { from, over } (canvas boxes)
   const [showStyle, setShowStyle] = useState(false);
+  // Editing a custom layout: { draft: { id, name, boxes }, selected, past, future, isNew }
+  const [editing, setEditing] = useState(null);
+  // Dragging the countdown numbers on the preview: { mode, start, box, pos, size } (saved on release)
+  const [countdownDrag, setCountdownDrag] = useState(null);
   const [panel, setPanel] = useState('channels');
 
   // Channels, helper, and broadcast
@@ -621,12 +828,44 @@ const LiveStudio = () => {
 
   const canShareScreen = typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getDisplayMedia;
   const scenes = useMemo(() => library?.scenes || [], [library]);
+  const customLayouts = useMemo(() => library?.layouts || [], [library]);
+  const activeCustom = isCustomLayout(control.layout) ? customLayouts.find((l) => l.id === control.layout) || null : null;
   const liveScene = useMemo(() => scenes.find((s) => s.kind === 'live') || { id: 'live', kind: 'live', name: 'Live' }, [scenes]);
   const scene = scenes.find((s) => s.id === control.sceneId) || liveScene;
   const sceneMicOff = !!scene.micOff;
   const sceneCameraOff = !!scene.cameraOff;
   const sceneCameraOffRef = useRef(sceneCameraOff);
   const monitorFresh = !streamer && monitor && Date.now() - Date.parse(monitor.updatedAt || 0) < MONITOR_FRESH_MS;
+  // Live preview for co-hosts, straight from the streaming computer (the pictures above are the fallback)
+  const feedTracks = useMemo(() => (mixer ? { video: mixer.videoTrack, audio: mixer.audioTrack } : null), [mixer]);
+  const cohostsWatching = useCohostFeedSender(streamer && !!mixer, feedTracks);
+  const feedStream = useCohostFeed(!streamer, uid);
+  const feedVideoRef = useRef(null);
+  // Floating preview (Picture-in-Picture): stays on top of the slides without taking the keyboard,
+  // so the presenter's clicker keeps working while Live Studio is in the background
+  const popVideoRef = useRef(null);
+  const [poppedOut, setPoppedOut] = useState(false);
+  const canPopOut = typeof document !== 'undefined' && !!document.pictureInPictureEnabled;
+  const togglePopOut = async () => {
+    try {
+      if (document.pictureInPictureElement) { await document.exitPictureInPicture(); return; }
+      const v = popVideoRef.current;
+      const source = streamer ? mixer?.output : feedStream;
+      if (!v || !source) return;
+      if (v.srcObject !== source) v.srcObject = source;
+      await v.play();
+      await v.requestPictureInPicture();
+    } catch (e) {
+      console.error('Pop-out preview failed:', e);
+    }
+  };
+  const [feedListen, setFeedListen] = useState(false); // co-host hears the program sound (off: no echo in the room)
+  useEffect(() => {
+    const v = feedVideoRef.current;
+    if (!v) return;
+    v.srcObject = feedStream;
+    if (feedStream) v.play().catch(() => {});
+  }, [feedStream]);
   // The screen's box can show the shared screen or a phone camera
   const sharingHere = streamer ? sharing : !!monitor?.sharing;
   const phoneHere = streamer ? phoneLive : !!monitor?.phone;
@@ -638,16 +877,35 @@ const LiveStudio = () => {
   const webcamHere = streamer ? cameraOn && !sceneCameraOff : !!monitor?.cameraOn;
   const threeAvailable = sharingHere && phoneHere && webcamHere;
   const pictures = camIsPhone ? 'screen-phone' : secondIsPhone ? 'phone-webcam' : 'screen-webcam';
-  const choosePictures = (id) => updateControl(
-    id === 'screen-phone' ? { cameraSource: 'phone', second: 'screen' }
-      : id === 'phone-webcam' ? { cameraSource: 'webcam', second: 'phone' }
-        : { cameraSource: 'webcam', second: 'screen' });
   const boxName = secondIsPhone ? 'phone' : 'screen';
-  const layoutLabel = (label) => {
-    if (secondIsPhone) return label.replace('Screen', 'Phone').replace('screen', 'phone');
-    if (camIsPhone) return label.replace('Camera', 'Phone').replace('camera', 'phone');
-    return label;
+  const layoutLabel = (label) => labelFor(label, pictures);
+
+  // Previewing a layout before it goes on the stream (Set puts it on):
+  // { layout, custom, pictures, swap, trioTurn }. Shown only here, never sent to viewers.
+  const [layoutPreview, setLayoutPreview] = useState(null);
+  const previewFor = (layoutId, prev) => ({
+    layout: layoutId,
+    custom: isCustomLayout(layoutId),
+    pictures: prev?.pictures ?? pictures,
+    swap: prev ? prev.swap : !!control.swap,
+    trioTurn: prev ? prev.trioTurn : control.trioTurn || 0
+  });
+  const applyLayout = (p) => {
+    if (!p) return;
+    updateControl(p.custom ? { layout: p.layout } : { layout: p.layout, swap: p.swap, trioTurn: p.trioTurn, ...PICTURES[p.pictures] });
+    setLayoutPreview(null);
   };
+  const changePreview = (changes) => setLayoutPreview((p) => p && { ...p, ...changes });
+  // The preview closes when the Live scene goes, a layout is edited, or its custom layout is deleted;
+  // Escape closes it too
+  const previewGone = !!layoutPreview && (scene.kind !== 'live' || !!editing || (layoutPreview.custom && !customLayouts.some((l) => l.id === layoutPreview.layout)));
+  useEffect(() => { if (previewGone) setLayoutPreview(null); }, [previewGone]);
+  useEffect(() => {
+    if (!layoutPreview) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') setLayoutPreview(null); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [layoutPreview]);
 
   // ----- Mixer -----
   useEffect(() => {
@@ -704,8 +962,11 @@ const LiveStudio = () => {
     const tickerId = control.ticker?.id || null;
     if (tickerStartRef.current.id !== tickerId) tickerStartRef.current = { id: tickerId, startedAt: performance.now() };
     mixer.set({
-      scene: { kind: scene.kind, text: scene.text || '', endsAt: control.sceneEndsAt || 0, textColor: scene.textColor || '', numberColor: scene.numberColor || '' },
+      scene: { kind: scene.kind, text: scene.text || '', endsAt: control.sceneEndsAt || 0, textColor: scene.textColor || '', numberColor: scene.numberColor || '', numberSize: Number(countdownDrag?.size ?? scene.numberSize) || 1, numberFont: scene.numberFont || '', numberPos: countdownDrag?.pos || scene.numberPos || null },
       layout: control.layout,
+      // While a layout is edited, the preview shows the edit (but not on air: viewers keep the
+      // saved layout until Done)
+      customLayout: editing && !sendingHere ? editing.draft : activeCustom || null,
       second: control.second || 'screen',
       cameraSource: control.cameraSource || 'webcam',
       trioTurn: control.trioTurn || 0,
@@ -724,7 +985,7 @@ const LiveStudio = () => {
       ticker: control.ticker ? { ...control.ticker, startedAt: tickerStartRef.current.startedAt } : null,
       qr: control.qr && qrImage ? { image: qrImage, label: control.qr.label } : null
     });
-  }, [mixer, scene, control, images, qrImage, mirrorCamera]);
+  }, [mixer, scene, control, images, qrImage, mirrorCamera, editing, activeCustom, sendingHere, countdownDrag]);
 
   // ----- Moving background: the streaming computer downloads the video and loops it; elsewhere
   // (and while it loads) the picture taken from it is shown -----
@@ -896,7 +1157,7 @@ const LiveStudio = () => {
   // A scene can turn the mic or camera off while it's on screen (the buttons stay as they are).
   // The camera keeps running, just hidden, so it's back at once on the next scene.
   useEffect(() => { mixer?.setMicMuted(micMuted || sceneMicOff); }, [mixer, micMuted, sceneMicOff]);
-  const micVolume = Math.min(10, Math.max(0.25, Number(control.micVolume) || 1));
+  const micVolume = Math.min(20, Math.max(0.25, Number(control.micVolume) || 1));
   const changeMicVolume = useCallback((v) => updateControl({ micVolume: v }), [updateControl]);
   useEffect(() => { mixer?.setMicVolume(micVolume); }, [mixer, micVolume]);
   useEffect(() => { mixer?.setPhoneMuted(phoneMicMuted || sceneMicOff); }, [mixer, phoneMicMuted, sceneMicOff]);
@@ -926,8 +1187,11 @@ const LiveStudio = () => {
       mixer?.setScreen(stream);
       stream.getVideoTracks()[0].addEventListener('ended', stopSharing); // the browser's own "Stop sharing"
       setSharing(true);
-      // A phone that's already connected stays on, in the webcam's box
-      updateControl({ layout: cameraOn || phoneLive ? 'pip' : 'screen', second: 'screen', cameraSource: phoneLive ? 'phone' : 'webcam', sceneId: liveScene.id, sceneEndsAt: 0 });
+      // A phone that's already connected stays on, in the webcam's box. A custom layout in use stays
+      // (its screen box fills in)
+      const current = latest.current.control.layout;
+      const layout = isCustomLayout(current) ? current : cameraOn || phoneLive ? 'pip' : 'screen';
+      updateControl({ layout, second: 'screen', cameraSource: phoneLive ? 'phone' : 'webcam', sceneId: liveScene.id, sceneEndsAt: 0 });
     } catch (error) {
       if (error?.name !== 'NotAllowedError') {
         console.error('Screen share error:', error);
@@ -1360,7 +1624,106 @@ const LiveStudio = () => {
   const roundButton = (on) => `relative w-12 h-12 rounded-full flex items-center justify-center transition ${on ? 'bg-white/10 hover:bg-white/20 text-white' : 'bg-red-100 text-church-red-dark hover:bg-red-200'}`;
   const swapAvailable = scene.kind === 'live' && screenAvailable && TWO_BOX.includes(control.layout);
   // Dragging works where the boxes are actually drawn: on the streaming computer's preview
-  const canDragSwap = streamer && swapAvailable && !!mixer;
+  const canDragSwap = streamer && swapAvailable && !!mixer && !editing && !layoutPreview;
+
+  // ----- Layout preview (before Set) -----
+  // The layout on air (the mixer falls back to camera only, or side by side, when a picture is missing)
+  const onAirLayout = !screenAvailable ? 'camera' : control.layout === 'trio' && !threeAvailable ? 'side' : control.layout;
+  const onAirName = activeCustom ? activeCustom.name : layoutLabel((LAYOUTS.find((l) => l.id === onAirLayout) || LAYOUTS[0]).label);
+  // The layout buttons' pictures follow what is being previewed (or what is on)
+  const iconOpts = layoutPreview || { pictures, swap: !!control.swap, trioTurn: control.trioTurn || 0 };
+  const previewOpen = !!layoutPreview && scene.kind === 'live' && !editing;
+  const previewCustom = layoutPreview?.custom ? customLayouts.find((l) => l.id === layoutPreview.layout) : null;
+  const previewBoxes = !previewOpen ? [] : layoutPreview.custom
+    ? (previewCustom?.boxes || []).map((b) => ({ source: b.source, x: b.x * WIDTH, y: b.y * HEIGHT, w: b.w * WIDTH, h: b.h * HEIGHT, shape: b.shape }))
+    : (() => {
+      const sources = layoutSources(layoutPreview.layout, layoutPreview);
+      const camSource = layoutPreview.pictures === 'screen-phone' ? 'phone' : 'camera';
+      const shape = control.cameraShape || 'rect';
+      return layoutGeometry(layoutPreview.layout, control.placement, mixer ? mixer.tickerHeight() : 0).map((g, i) => {
+        const b = { source: sources[i], x: g.x, y: g.y, w: g.w, h: g.h, shape: 'rect' };
+        const full = g.w >= WIDTH && g.h >= HEIGHT;
+        // The camera box's shape (Style), as the stream draws it
+        if (layoutPreview.layout !== 'trio' && b.source === camSource && !full && (shape === 'square' || shape === 'circle')) {
+          const side = Math.min(g.w, g.h);
+          Object.assign(b, { x: g.x + (g.w - side) / 2, y: g.y + (g.h - side) / 2, w: side, h: side, shape });
+        }
+        return b;
+      });
+    })();
+  const previewAvailable = { camera: webcamHere, screen: sharingHere, phone: phoneHere };
+  // Set needs the screen and phone the layout shows (the camera may be off: its box is left empty)
+  const previewMissing = !previewOpen || layoutPreview.custom ? []
+    : [...new Set(previewBoxes.map((b) => b.source))].filter((src) => src !== 'camera' && !previewAvailable[src]);
+  const previewName = !previewOpen ? '' : layoutPreview.custom ? previewCustom?.name || 'Custom layout'
+    : labelFor((LAYOUTS.find((l) => l.id === layoutPreview.layout) || LAYOUTS[0]).label, layoutPreview.pictures);
+  // The countdown numbers can be dragged and resized on the preview (each countdown scene keeps its own)
+  const countdownHandles = scene.kind === 'countdown' && !editing && !!mixer?.countdownBox && scenes.some((x) => x.id === scene.id);
+  const previewPoint = (e) => {
+    const r = previewRef.current.getBoundingClientRect();
+    return { px: (e.clientX - r.left) / r.width, py: (e.clientY - r.top) / r.height };
+  };
+
+  // ----- Custom layouts -----
+  const startNewLayout = () => {
+    const boxes = activeCustom ? activeCustom.boxes : boxesFromPreset(screenAvailable ? control.layout : 'camera', control.swap);
+    setEditing({ draft: { id: `custom-${newId()}`, name: `My layout ${customLayouts.length + 1}`, boxes }, selected: null, past: [], future: [], isNew: true });
+  };
+  const editLayout = (l) => setEditing({ draft: { ...l, boxes: l.boxes.map((b) => ({ ...b })) }, selected: null, past: [], future: [], isNew: false });
+  // record: remember the boxes before this change, for Undo
+  const setBoxes = (boxes, record = true) => setEditing((ed) => ed && ({
+    ...ed, draft: { ...ed.draft, boxes }, ...(record ? { past: [...ed.past, ed.draft.boxes].slice(-50), future: [] } : {})
+  }));
+  const recordBoxes = (before) => setEditing((ed) => ed && ({ ...ed, past: [...ed.past, before].slice(-50), future: [] }));
+  const undoLayout = () => setEditing((ed) => (ed?.past.length ? { ...ed, draft: { ...ed.draft, boxes: ed.past[ed.past.length - 1] }, past: ed.past.slice(0, -1), future: [ed.draft.boxes, ...ed.future], selected: null } : ed));
+  const redoLayout = () => setEditing((ed) => (ed?.future.length ? { ...ed, draft: { ...ed.draft, boxes: ed.future[0] }, past: [...ed.past, ed.draft.boxes], future: ed.future.slice(1), selected: null } : ed));
+  const changeSelected = (changes) => {
+    const i = editing?.selected;
+    if (i == null) return;
+    setBoxes(editing.draft.boxes.map((b, j) => (j === i ? { ...b, ...changes } : b)));
+  };
+  const arrangeSelected = (where) => {
+    const i = editing?.selected;
+    const boxes = [...(editing?.draft.boxes || [])];
+    if (i == null) return;
+    const to = where === 'front' ? boxes.length - 1 : where === 'back' ? 0 : clamp(i + (where === 'forward' ? 1 : -1), 0, boxes.length - 1);
+    if (to === i) return;
+    const [box] = boxes.splice(i, 1);
+    boxes.splice(to, 0, box);
+    setBoxes(boxes);
+    setEditing((ed) => ed && { ...ed, selected: to });
+  };
+  const addBox = (source) => {
+    const boxes = [...editing.draft.boxes, { source, x: 0.62, y: 0.6, w: 0.34, h: 0.34, shape: 'rect' }];
+    setBoxes(boxes);
+    setEditing((ed) => ed && { ...ed, selected: boxes.length - 1 });
+  };
+  const removeSelected = () => {
+    const i = editing?.selected;
+    if (i == null) return;
+    setBoxes(editing.draft.boxes.filter((_, j) => j !== i));
+    setEditing((ed) => ed && { ...ed, selected: null });
+  };
+  const saveLayout = () => {
+    const d = editing.draft;
+    if (!d.boxes.length) return;
+    const layout = {
+      id: d.id,
+      name: (d.name || '').trim().slice(0, 40) || 'My layout',
+      boxes: d.boxes.map((b) => ({ source: b.source, x: round4(b.x), y: round4(b.y), w: round4(b.w), h: round4(b.h), shape: b.shape || 'rect' }))
+    };
+    const exists = customLayouts.some((l) => l.id === layout.id);
+    saveList('layouts', exists ? customLayouts.map((l) => (l.id === layout.id ? layout : l)) : [...customLayouts, layout]).catch((e) => console.error(e));
+    updateControl({ layout: layout.id });
+    setEditing(null);
+  };
+  const deleteLayout = () => {
+    const d = editing.draft;
+    if (!window.confirm(`Delete the layout "${d.name}"?`)) return;
+    saveList('layouts', customLayouts.filter((l) => l.id !== d.id)).catch((e) => console.error(e));
+    if (control.layout === d.id) updateControl({ layout: screenAvailable ? 'pip' : 'camera' });
+    setEditing(null);
+  };
   const slotUnder = (e) => {
     const rect = e.currentTarget.getBoundingClientRect();
     return mixer?.slotAt(((e.clientX - rect.left) / rect.width) * WIDTH, ((e.clientY - rect.top) / rect.height) * HEIGHT) || null;
@@ -1557,30 +1920,218 @@ const LiveStudio = () => {
                 </div>
               )}
               {monitorFresh && monitor.image && <img src={monitor.image} alt="What the streaming computer is showing" className="absolute inset-0 w-full h-full object-cover" />}
+              {!streamer && (
+                <video ref={feedVideoRef} muted={!feedListen} playsInline autoPlay aria-label="Live from the streaming computer"
+                  className={`absolute inset-0 w-full h-full object-cover bg-black ${feedStream ? '' : 'hidden'}`} />
+              )}
+              <video ref={popVideoRef} muted playsInline className="hidden" aria-hidden="true"
+                onEnterPictureInPicture={() => setPoppedOut(true)} onLeavePictureInPicture={() => setPoppedOut(false)} />
+              {canPopOut && (streamer ? !!mixer : !!feedStream) && (
+                <button onClick={togglePopOut}
+                  title={poppedOut ? 'Close the floating preview' : 'Open a small floating preview that stays on top of the slides. It never takes the keyboard, so the presenter can keep changing slides while this window is behind.'}
+                  aria-label={poppedOut ? 'Close the floating preview' : 'Pop out a floating preview'} aria-pressed={poppedOut}
+                  className={`absolute bottom-3 right-3 z-20 px-2 py-1 rounded text-xs font-medium flex items-center gap-1.5 ${poppedOut ? 'bg-church-blue' : 'bg-black/55 hover:bg-black/75'}`}>
+                  <Icon d="M4 6a2 2 0 012-2h12a2 2 0 012 2v12a2 2 0 01-2 2H6a2 2 0 01-2-2V6zm8 6h6v5h-6z" className="w-4 h-4" />
+                  {poppedOut ? 'Close pop-out' : 'Pop out'}
+                </button>
+              )}
+              {!streamer && feedStream && (
+                <button onClick={() => { setFeedListen((on) => !on); feedVideoRef.current?.play().catch(() => {}); }}
+                  title={feedListen ? 'Stop hearing the stream on this computer' : 'Hear the stream on this computer (use headphones if you are in the same room)'}
+                  aria-label={feedListen ? 'Mute the stream sound here' : 'Hear the stream sound here'} aria-pressed={feedListen}
+                  className="absolute top-3 right-3 z-20 px-2 py-1 rounded bg-black/55 hover:bg-black/75 text-xs font-medium flex items-center gap-1.5">
+                  <Icon d={feedListen ? 'M15.536 8.464a5 5 0 010 7.072M18.364 5.636a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707A1 1 0 0112 5v14a1 1 0 01-1.707.707L5.586 15z' : 'M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707A1 1 0 0112 5v14a1 1 0 01-1.707.707L5.586 15zM17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2'} className="w-4 h-4" />
+                  {feedListen ? 'Sound on' : 'Sound off'}
+                </button>
+              )}
+              {editing && (
+                <LayoutEditor boxes={editing.draft.boxes} selected={editing.selected}
+                  onSelect={(i) => setEditing((ed) => ed && { ...ed, selected: i })}
+                  onChange={(boxes) => setBoxes(boxes, false)} onRecord={recordBoxes} />
+              )}
+              {previewOpen && <LayoutPreview boxes={previewBoxes} available={previewAvailable} onAir={onAirName} />}
+              {countdownHandles && (() => {
+                const b = mixer.countdownBox;
+                const pad = 12;
+                const startDrag = (e, mode) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  // Captured here; the moves bubble up to the layer's handlers
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  const cx = (b.x + b.w / 2) / WIDTH;
+                  const cy = (b.y + b.h / 2) / HEIGHT;
+                  setCountdownDrag({ mode, start: previewPoint(e), center: { x: cx, y: cy }, half: b.w / 2 / WIDTH, baseSize: Number(scene.numberSize) || 1, pos: { x: cx, y: cy }, size: Number(scene.numberSize) || 1 });
+                };
+                return (
+                  <div data-countdown-layer className="absolute inset-0 z-10 touch-none select-none"
+                    onPointerMove={(e) => {
+                      const d = countdownDrag;
+                      if (!d) return;
+                      const p = previewPoint(e);
+                      if (d.mode === 'move') {
+                        let x = clamp(d.center.x + p.px - d.start.px, 0.05, 0.95);
+                        let y = clamp(d.center.y + p.py - d.start.py, 0.05, 0.95);
+                        // Snap to the middle lines (Option/Alt to place freely)
+                        if (!e.altKey && Math.abs(x - 0.5) < 0.015) x = 0.5;
+                        if (!e.altKey && Math.abs(y - 0.5) < 0.025) y = 0.5;
+                        setCountdownDrag({ ...d, pos: { x, y } });
+                      } else {
+                        // Corner: the size follows how far the pointer is from the middle of the numbers
+                        const half = Math.max(0.01, Math.abs(p.px - d.center.x));
+                        const size = clamp(Math.round(d.baseSize * (half / d.half) * 20) / 20, 0.5, 2.5);
+                        setCountdownDrag({ ...d, size });
+                      }
+                    }}
+                    onPointerUp={() => {
+                      const d = countdownDrag;
+                      setCountdownDrag(null);
+                      if (!d) return;
+                      const moved = d.mode === 'move' && (Math.abs(d.pos.x - d.center.x) > 0.002 || Math.abs(d.pos.y - d.center.y) > 0.002);
+                      const resized = d.mode !== 'move' && d.size !== d.baseSize;
+                      if (!moved && !resized) return;
+                      saveScene({ ...scene, ...(moved ? { numberPos: { x: round4(d.pos.x), y: round4(d.pos.y) } } : {}), ...(resized ? { numberSize: d.size } : {}) });
+                    }}
+                    onPointerCancel={() => setCountdownDrag(null)}
+                    style={{ pointerEvents: 'none' }}>
+                    <div onPointerDown={(e) => startDrag(e, 'move')} title="Drag to move the countdown; drag a corner to resize it"
+                      className={`group absolute cursor-move rounded-md ${countdownDrag ? 'ring-2 ring-lime-400' : 'ring-1 ring-white/0 hover:ring-white/70'}`}
+                      style={{ pointerEvents: 'auto', left: `${((b.x - pad) / WIDTH) * 100}%`, top: `${((b.y - pad) / HEIGHT) * 100}%`, width: `${((b.w + pad * 2) / WIDTH) * 100}%`, height: `${((b.h + pad * 2) / HEIGHT) * 100}%` }}>
+                      {['nw', 'ne', 'sw', 'se'].map((c) => (
+                        <span key={c} onPointerDown={(e) => startDrag(e, c)} aria-hidden="true"
+                          className={`absolute w-4 h-4 rounded-full bg-lime-400 border-2 border-black ${countdownDrag ? '' : 'opacity-0 group-hover:opacity-100'}`}
+                          style={{ [c[0] === 'n' ? 'top' : 'bottom']: -8, [c[1] === 'w' ? 'left' : 'right']: -8, cursor: c === 'nw' || c === 'se' ? 'nwse-resize' : 'nesw-resize' }} />
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
               <span className="absolute top-3 left-3 px-2 py-1 rounded bg-black/55 text-xs font-medium">
                 {streamer
-                  ? (sendingHere ? 'On air: viewers see this' : 'Preview')
+                  ? `${sendingHere ? 'On air: viewers see this' : 'Preview'}${cohostsWatching ? ` · ${cohostsWatching} co-host${cohostsWatching > 1 ? 's' : ''} watching live` : ''}`
+                  : feedStream ? 'Live from the streaming computer'
                   : monitorFresh ? 'From the streaming computer (updates every few seconds)' : 'Preview (graphics only: the streaming computer isn\'t open)'}
               </span>
             </div>
 
             {mediaError && streamer && <p className="mt-3 text-sm text-red-300">{mediaError}</p>}
 
-            {scene.kind === 'live' ? (
-              <div className="mt-4 flex flex-wrap justify-center gap-2" role="group" aria-label="Layout">
-                {LAYOUTS.filter((l) => !l.needsThree || threeAvailable).map((l) => {
-                  const disabled = l.needsScreen && !screenAvailable;
-                  const current = (!screenAvailable ? 'camera' : control.layout === 'trio' && !threeAvailable ? 'side' : control.layout) === l.id;
-                  const label = layoutLabel(l.label);
+            {editing ? (
+              <div className="mt-4 rounded-xl bg-white/5 p-3 space-y-3 text-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-white/50">Editing</span>
+                  <input value={editing.draft.name} maxLength={40} aria-label="Layout name"
+                    onChange={(e) => { const name = e.target.value; setEditing((ed) => ed && { ...ed, draft: { ...ed.draft, name } }); }}
+                    className="bg-white/10 rounded-lg px-2.5 py-1.5 font-medium w-48 focus:outline-none focus:ring-2 focus:ring-church-blue" />
+                  <button onClick={undoLayout} disabled={!editing.past.length} title="Undo" aria-label="Undo" className="p-2 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-30">
+                    <Icon d="M3 10h10a5 5 0 010 10h-2M3 10l4-4m-4 4l4 4" className="w-5 h-5" />
+                  </button>
+                  <button onClick={redoLayout} disabled={!editing.future.length} title="Redo" aria-label="Redo" className="p-2 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-30">
+                    <Icon d="M21 10H11a5 5 0 000 10h2m8-10l-4-4m4 4l-4 4" className="w-5 h-5" />
+                  </button>
+                  <div className="ml-auto flex gap-2">
+                    {!editing.isNew && <button onClick={deleteLayout} className="px-3 py-1.5 rounded-lg text-red-300 hover:bg-red-500/10">Delete</button>}
+                    <button onClick={() => setEditing(null)} className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10">Cancel</button>
+                    <button onClick={saveLayout} disabled={!editing.draft.boxes.length} className="px-4 py-1.5 rounded-lg bg-church-blue hover:brightness-110 font-semibold disabled:opacity-40">Done</button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-white/60">Add a box:</span>
+                  {['camera', 'screen', 'phone'].map((src) => (
+                    <button key={src} onClick={() => addBox(src)} disabled={editing.draft.boxes.some((b) => b.source === src)}
+                      className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-30">+ {SOURCE_LABELS[src]}</button>
+                  ))}
+                </div>
+                {editing.selected != null && editing.draft.boxes[editing.selected] && (() => {
+                  const box = editing.draft.boxes[editing.selected];
+                  const btn = 'px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-30';
+                  const last = editing.draft.boxes.length - 1;
                   return (
-                    <button key={l.id} onClick={() => updateControl({ layout: l.id })} disabled={disabled}
-                      title={disabled ? `${label} (share a screen or connect a phone camera on the streaming computer first)` : label} aria-label={label} aria-pressed={current}
-                      className={`p-2 rounded-lg bg-white/5 transition disabled:opacity-30 disabled:cursor-not-allowed ${current ? 'ring-2 ring-church-blue' : 'hover:bg-white/10'}`}>
-                      <LayoutIcon boxes={l.boxes} />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold">{SOURCE_LABELS[box.source]} box:</span>
+                      <div className="flex rounded-lg bg-white/5 p-0.5" role="group" aria-label="Shape">
+                        {SHAPES.map((sh) => (
+                          <button key={sh.id} onClick={() => changeSelected({ shape: sh.id })} title={sh.label} aria-label={sh.label} aria-pressed={(box.shape || 'rect') === sh.id}
+                            className={`px-2.5 py-1.5 rounded-md ${(box.shape || 'rect') === sh.id ? 'bg-white text-[#18181b]' : 'text-white/70 hover:text-white'}`}>{sh.icon}</button>
+                        ))}
+                      </div>
+                      <button onClick={() => arrangeSelected('front')} disabled={editing.selected === last} className={btn} title="Bring to front">To front</button>
+                      <button onClick={() => arrangeSelected('forward')} disabled={editing.selected === last} className={btn} title="Bring forward">Forward</button>
+                      <button onClick={() => arrangeSelected('backward')} disabled={editing.selected === 0} className={btn} title="Send backward">Backward</button>
+                      <button onClick={() => arrangeSelected('back')} disabled={editing.selected === 0} className={btn} title="Send to back">To back</button>
+                      <button onClick={() => { const h = Math.min(box.w, 1); changeSelected({ h, y: Math.min(box.y, 1 - h) }); }} className={btn} title="Make the box 16:9, the shape of a video">16:9</button>
+                      <button onClick={() => changeSelected({ x: 0, y: 0, w: 1, h: 1 })} className={btn} title="Fill the whole picture">Fill</button>
+                      <button onClick={removeSelected} className={`${btn} text-red-300`}>Remove</button>
+                    </div>
+                  );
+                })()}
+                <p className="text-xs text-white/50">
+                  Click a box to choose it. Drag it to move it; drag a corner dot to resize. Boxes snap to the grid: hold Option (Alt) to place freely, Shift to keep the box&apos;s shape.
+                  {' '}A box whose picture isn&apos;t on (no phone, no shared screen) is left out. Rounded corners come from Style.
+                  {sendingHere ? ' You are on air: viewers keep the saved layout until you press Done.' : ''}
+                  {!streamer ? ' Pictures show only on the streaming computer; here you see the boxes.' : ''}
+                </p>
+              </div>
+            ) : scene.kind === 'live' ? (
+              <>
+              <div className="mt-4 flex flex-wrap justify-center gap-2" role="group" aria-label="Layout">
+                {LAYOUTS.map((l) => {
+                  const ready = !l.needsScreen || (l.needsThree ? threeAvailable : screenAvailable);
+                  const current = !activeCustom && onAirLayout === l.id;
+                  const previewed = !layoutPreview?.custom && layoutPreview?.layout === l.id;
+                  const label = labelFor(l.label, iconOpts.pictures);
+                  return (
+                    <button key={l.id} onClick={() => setLayoutPreview((p) => previewFor(l.id, p))}
+                      onDoubleClick={() => applyLayout(previewFor(l.id, layoutPreview))}
+                      title={`${label}: click to preview, then Set${ready ? ' (double-click to set right away)' : ' (needs a shared screen or phone camera on the streaming computer before it can be set)'}${current ? '. On air now.' : ''}`}
+                      aria-label={`Preview layout: ${label}`} aria-pressed={previewed}
+                      className={`relative p-2 rounded-lg bg-white/5 transition ${ready ? '' : 'opacity-50'} ${current ? 'ring-2 ring-church-blue' : 'hover:bg-white/10'} ${previewed ? 'outline outline-2 outline-dashed outline-amber-300 outline-offset-2 !opacity-100' : ''}`}>
+                      <LayoutIcon boxes={l.boxes} sources={layoutSources(l.id, iconOpts)} />
+                      {current && <span className="absolute -top-1.5 -right-1.5 px-1 rounded bg-church-red text-[9px] font-bold leading-4">LIVE</span>}
                     </button>
                   );
                 })}
-                {control.layout === 'trio' && threeAvailable ? (
+                {customLayouts.map((l) => {
+                  const current = activeCustom?.id === l.id;
+                  const previewed = layoutPreview?.layout === l.id;
+                  return (
+                    <button key={l.id} onClick={() => setLayoutPreview((p) => previewFor(l.id, p))}
+                      onDoubleClick={() => applyLayout(previewFor(l.id, layoutPreview))}
+                      title={`${l.name}: click to preview, then Set (double-click to set right away)${current ? '. On air now.' : ''}`}
+                      aria-label={`Preview layout: ${l.name}`} aria-pressed={previewed}
+                      className={`relative p-2 rounded-lg bg-white/5 transition ${current ? 'ring-2 ring-church-blue' : 'hover:bg-white/10'} ${previewed ? 'outline outline-2 outline-dashed outline-amber-300 outline-offset-2' : ''}`}>
+                      <LayoutIcon boxes={l.boxes.map((b) => [b.x, b.y, b.w, b.h])} sources={l.boxes.map((b) => b.source)} />
+                      {current && <span className="absolute -top-1.5 -right-1.5 px-1 rounded bg-church-red text-[9px] font-bold leading-4">LIVE</span>}
+                    </button>
+                  );
+                })}
+                {activeCustom && !layoutPreview && (
+                  <button onClick={() => editLayout(activeCustom)} title={`Edit "${activeCustom.name}"`}
+                    className="px-3 rounded-lg bg-white/5 hover:bg-white/10 transition text-sm font-medium flex items-center gap-1.5">
+                    <Icon d="M15.232 5.232l3.536 3.536M9 13l6.232-6.232a2.5 2.5 0 113.536 3.536L12.536 16.536 9 17l.464-3.536z" className="w-5 h-5" /> Edit
+                  </button>
+                )}
+                {customLayouts.length < 20 && !layoutPreview && (
+                  <button onClick={startNewLayout} title="Create a custom layout: place and size the camera, screen and phone yourself"
+                    aria-label="Create a custom layout"
+                    className="px-3 rounded-lg bg-white/5 hover:bg-white/10 transition text-sm font-medium flex items-center gap-1.5">
+                    <Icon d="M12 4v16m8-8H4" className="w-5 h-5" /> Custom
+                  </button>
+                )}
+                {layoutPreview ? (
+                  layoutPreview.custom ? null : layoutPreview.layout === 'trio' ? (
+                    <button onClick={() => changePreview({ trioTurn: ((layoutPreview.trioTurn || 0) + 1) % 3 })}
+                      title="Turn the three pictures clockwise in the preview" aria-label="Rotate the three pictures clockwise (preview)"
+                      className="px-3 rounded-lg bg-white/5 hover:bg-white/10 transition text-sm font-medium flex items-center gap-1.5">
+                      <Icon d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" className="w-5 h-5" /> Rotate
+                    </button>
+                  ) : (
+                    <button onClick={() => changePreview({ swap: !layoutPreview.swap })} disabled={!TWO_BOX.includes(layoutPreview.layout)}
+                      title="Swap the two pictures in the preview" aria-label="Swap the two pictures (preview)" aria-pressed={!!layoutPreview.swap}
+                      className={`px-3 rounded-lg bg-white/5 transition text-sm font-medium flex items-center gap-1.5 disabled:opacity-30 disabled:cursor-not-allowed ${layoutPreview.swap ? 'ring-2 ring-amber-300' : 'hover:bg-white/10'}`}>
+                      <Icon d="M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4" className="w-5 h-5" /> Swap
+                    </button>
+                  )
+                ) : control.layout === 'trio' && threeAvailable ? (
                 <button onClick={() => updateControl({ trioTurn: ((control.trioTurn || 0) + 1) % 3 })}
                   title="Turn the three pictures clockwise: each one moves to the next box (large, top right, bottom right)"
                   aria-label="Rotate the three pictures clockwise"
@@ -1595,22 +2146,44 @@ const LiveStudio = () => {
                   <Icon d="M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4" className="w-5 h-5" /> Swap
                 </button>
                 )}
+                {!layoutPreview && (
                 <button onClick={() => setShowStyle(true)} title="Camera shape and rounded corners" aria-label="Box style"
                   className="px-3 rounded-lg bg-white/5 hover:bg-white/10 transition text-sm font-medium flex items-center gap-1.5">
                   <Icon d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" className="w-5 h-5" /> Style
                 </button>
-                {sharingHere && phoneHere && control.layout !== 'trio' && (
+                )}
+                {(layoutPreview ? !layoutPreview.custom && layoutPreview.layout !== 'trio' : sharingHere && phoneHere && control.layout !== 'trio') && (
                   <div className="flex items-center rounded-lg bg-white/5 p-1 text-sm" role="group" aria-label="Which two pictures">
-                    {[['screen-webcam', 'Screen + Webcam'], ['screen-phone', 'Screen + Phone'], ['phone-webcam', 'Phone + Webcam']].map(([id, label]) => (
-                      <button key={id} onClick={() => choosePictures(id)} aria-pressed={pictures === id}
-                        title={`Show the ${label.toLowerCase().replace(' + ', ' and the ')}`}
-                        className={`px-3 py-1.5 rounded-md font-medium whitespace-nowrap ${pictures === id ? 'bg-white text-[#18181b]' : 'text-white/70 hover:text-white'}`}>
-                        {label}
-                      </button>
-                    ))}
+                    {PICTURE_CHOICES.map(([id, label]) => {
+                      const chosen = (layoutPreview ? layoutPreview.pictures : pictures) === id;
+                      return (
+                        <button key={id} onClick={() => (layoutPreview ? changePreview({ pictures: id }) : updateControl(PICTURES[id]))} aria-pressed={chosen}
+                          title={`Show the ${label.toLowerCase().replace(' + ', ' and the ')}`}
+                          className={`px-3 py-1.5 rounded-md font-medium whitespace-nowrap ${chosen ? 'bg-white text-[#18181b]' : 'text-white/70 hover:text-white'}`}>
+                          {label}
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
               </div>
+              <SourceLegend />
+              {layoutPreview && (
+                <div className="mt-3 rounded-xl bg-amber-300/10 ring-1 ring-amber-300/40 p-3 flex flex-wrap items-center gap-3 text-sm">
+                  <div className="flex-1 min-w-[14rem]">
+                    <p className="font-semibold">Previewing: {previewName}</p>
+                    <p className="text-xs text-white/60">
+                      {previewMissing.length
+                        ? `Needs the ${previewMissing.map((src) => SOURCE_STYLE[src].name.toLowerCase()).join(' and the ')}, which ${previewMissing.length > 1 ? 'aren\'t' : 'isn\'t'} on yet. You can look, but Set waits until ${previewMissing.length > 1 ? 'they are' : 'it is'} on.`
+                        : 'Viewers keep seeing the current layout until you press Set.'}
+                    </p>
+                  </div>
+                  <button onClick={() => setLayoutPreview(null)} className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10">Cancel</button>
+                  <button onClick={() => applyLayout(layoutPreview)} disabled={previewMissing.length > 0}
+                    className="px-4 py-1.5 rounded-lg bg-church-blue hover:brightness-110 font-semibold disabled:opacity-40 disabled:cursor-not-allowed">Set layout</button>
+                </div>
+              )}
+              </>
             ) : (
               <p className="mt-4 text-center text-sm text-white/50">
                 Showing the "{scene.name}" scene. Click a Live scene to show the camera{screenAvailable ? ` and ${boxName}` : ''}.

@@ -15,6 +15,7 @@
 
 import { AmbientMusic } from './ambientMusic';
 import { drawLowerThird, drawLowerThirdFrame, loadLowerThirdFonts } from './lowerThirds';
+import { countdownFont } from './liveStudioLibrary';
 
 export const WIDTH = 1280;
 export const HEIGHT = 720;
@@ -32,6 +33,106 @@ export const LAYOUTS = [
   // Only offered while a screen is shared and both the webcam and a phone camera are on
   { id: 'trio', label: 'Screen large, webcam and phone beside it', boxes: [[0, 0.12, 0.66, 0.76], [0.69, 0.14, 0.31, 0.34], [0.69, 0.52, 0.31, 0.34]], needsScreen: true, needsThree: true }
 ];
+
+// Where the small box goes in a layout: { side: top|right|bottom|left, align: start|center|end, size: 0.1-0.45 }
+export const placementOf = (placement, layout) => {
+  const defaults = {
+    side: { pos: 'right-center', size: 30 },
+    pip: { pos: 'bottom-end', size: 27 },
+    cameraPip: { pos: 'bottom-end', size: 30 }
+  };
+  const chosen = { ...defaults[layout], ...((placement || {})[layout] || {}) };
+  const [side, align] = String(chosen.pos).split('-');
+  return {
+    side: ['top', 'right', 'bottom', 'left'].includes(side) ? side : 'right',
+    align: ['start', 'center', 'end'].includes(align) ? align : 'center',
+    size: Math.min(45, Math.max(10, Number(chosen.size) || 30)) / 100
+  };
+};
+
+// The trio layout's pictures, big box first, after turning it clockwise trioTurn times
+export const trioOrder = (trioTurn) => {
+  const turn = ((Math.round(Number(trioTurn) || 0) % 3) + 3) % 3;
+  const base = ['screen', 'camera', 'phone'];
+  return [0, 1, 2].map((i) => base[(i - turn + 3) % 3]);
+};
+
+// Where the boxes of a built-in layout go, in canvas pixels. Used to draw the stream and to
+// preview a layout before it is set, so the two always match.
+//   camera, screen: one full-frame box ({ slot: 'camera' } or { slot: 'screen' })
+//   two-box layouts: { slot: 'first' } (the main slot) and { slot: 'second' }; framed = floating
+//   trio: three boxes, big, top right, bottom right (slot 0, 1, 2)
+// bottom: space taken by the ticker
+export const layoutGeometry = (layout, placement, bottom = 0) => {
+  const pad = 24;
+  if (layout === 'camera' || layout === 'screen') return [{ slot: layout, x: 0, y: 0, w: WIDTH, h: HEIGHT }];
+  if (layout === 'trio') {
+    const sw = Math.round(WIDTH * 0.3);
+    const sh = Math.round(sw * 9 / 16);
+    const bigW = WIDTH - sw - pad * 3;
+    const bigH = Math.min(HEIGHT - bottom - pad * 2, Math.round(bigW * 9 / 16));
+    const bigY = (HEIGHT - bottom - bigH) / 2;
+    const sideX = pad * 2 + bigW;
+    const stackY = (HEIGHT - bottom - (sh * 2 + pad)) / 2;
+    return [
+      { slot: 0, x: pad, y: bigY, w: bigW, h: bigH },
+      { slot: 1, x: sideX, y: stackY, w: sw, h: sh },
+      { slot: 2, x: sideX, y: stackY + sh + pad, w: sw, h: sh }
+    ];
+  }
+  const box = (slot, x, y, w, h, framed = false) => ({ slot, x, y, w, h, framed });
+  if (layout === 'pip' || layout === 'cameraPip') {
+    // Full frame, plus a framed small box floating at the chosen spot (above the ticker)
+    const { side, align, size } = placementOf(placement, layout);
+    const w = Math.round(WIDTH * size);
+    const h = Math.round(w * 9 / 16);
+    const m = 32;
+    const usableH = HEIGHT - bottom;
+    const along = (start, length, b) => (align === 'start' ? start + m : align === 'end' ? start + length - b - m : start + (length - b) / 2);
+    let x;
+    let y;
+    if (side === 'top' || side === 'bottom') {
+      x = along(0, WIDTH, w);
+      y = side === 'top' ? m : usableH - h - m;
+    } else {
+      x = side === 'left' ? m : WIDTH - w - m;
+      y = along(0, usableH, h);
+    }
+    return [box('first', 0, 0, WIDTH, HEIGHT), box('second', x, y, w, h, true)];
+  }
+  if (layout === 'side') {
+    // The small box sits beside the big one; making it bigger makes the big one smaller
+    const { side, align, size } = placementOf(placement, layout);
+    const sw = Math.round(WIDTH * size);
+    const sh = Math.round(sw * 9 / 16);
+    const along = (start, length, b) => (align === 'start' ? start : align === 'end' ? start + length - b : start + (length - b) / 2);
+    if (side === 'left' || side === 'right') {
+      const bigW = WIDTH - sw - pad * 3;
+      const bigH = Math.min(HEIGHT - pad * 2, Math.round(bigW * 9 / 16));
+      const bigX = side === 'right' ? pad : pad * 2 + sw;
+      const bigY = (HEIGHT - bigH) / 2;
+      return [box('first', bigX, bigY, bigW, bigH), box('second', side === 'right' ? pad * 2 + bigW : pad, along(bigY, bigH, sh), sw, sh)];
+    }
+    const bigH = HEIGHT - sh - pad * 3;
+    const bigW = Math.min(WIDTH - pad * 2, Math.round(bigH * 16 / 9));
+    const bigX = (WIDTH - bigW) / 2;
+    const bigY = side === 'bottom' ? pad : pad * 2 + sh;
+    return [box('first', bigX, bigY, bigW, bigH), box('second', along(bigX, bigW, sw), side === 'bottom' ? pad * 2 + bigH : pad, sw, sh)];
+  }
+  if (layout === 'splitTall') {
+    // Two equal halves, full height
+    const w = (WIDTH - pad * 3) / 2;
+    const h = HEIGHT - bottom - pad * 2;
+    return [box('first', pad, pad, w, h), box('second', pad * 2 + w, pad, w, h)];
+  }
+  if (layout === 'split') {
+    const w = (WIDTH - pad * 3) / 2;
+    const h = Math.round(w * 9 / 16);
+    const y = (HEIGHT - h) / 2;
+    return [box('first', pad, y, w, h), box('second', pad * 2 + w, y, w, h)];
+  }
+  return [];
+};
 
 const NAVY = '#10295e';
 const NAVY_DEEP = '#0b1d44';
@@ -72,6 +173,7 @@ const makeMedia = (host, tag) => {
   return el;
 };
 
+const clampNum = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const hasFrame = (video) => video.srcObject && video.readyState >= 2 && video.videoWidth > 0;
 
 // Draw a picture into the box: 'cover' fills it (cropping), 'contain' shows all of it
@@ -224,6 +326,7 @@ export class StudioMixer {
       cameraRadius: 12,         // corner rounding for the camera box (pixels)
       screenRadius: 12,         // corner rounding for the screen box (pixels)
       cameraShape: 'rect',      // camera box: 'rect' | 'square' | 'circle'
+      customLayout: null,       // a custom layout's boxes ({ boxes }), when one is chosen
       placement: {},            // per layout: { pos: 'right-center', size: 30 } (Style window)
       background: null,         // Image
       logo: null,               // Image (top-left corner)
@@ -240,7 +343,7 @@ export class StudioMixer {
     this.audioOut = this.audio.createMediaStreamDestination();
     this.micGain = this.audio.createGain();
     this.micGain.connect(this.audioOut);
-    // Microphone volume (1 = as it comes in, up to 10 = ten times louder), before the mute.
+    // Microphone volume (1 = as it comes in, up to 20 = twenty times louder), before the mute.
     // A limiter after it keeps the loudest moments just under full scale, so turning it up
     // makes quiet speech louder instead of crackling.
     this.micBoost = this.audio.createGain();
@@ -522,11 +625,15 @@ export class StudioMixer {
     const screen = hasFrame(preferred) || phoneAsCamera || !hasFrame(other) ? preferred : other;
     const screenOn = hasFrame(screen);
     const threeOn = hasFrame(sharedScreen) && hasFrame(phone) && hasFrame(webcam);
+    if (this.state.customLayout) {
+      this.drawCustomLayout(this.state.customLayout.boxes);
+      return;
+    }
     const chosen = LAYOUTS.find((l) => l.id === this.state.layout);
     // The three-picture layout needs all three; without them, side by side if there's a second
-    // picture, otherwise just the camera (never an empty box)
-    const layout = chosen?.needsThree && !threeOn ? (screenOn ? 'side' : 'camera') : chosen?.needsScreen && !screenOn ? 'camera' : this.state.layout;
-    const pad = 24;
+    // picture, otherwise just the camera (never an empty box). An unknown layout (a custom one
+    // that was deleted) is camera only.
+    const layout = !chosen ? 'camera' : chosen.needsThree && !threeOn ? (screenOn ? 'side' : 'camera') : chosen?.needsScreen && !screenOn ? 'camera' : this.state.layout;
     this.slots = []; // where each source is drawn, for drag-to-swap on the preview
 
     // Two-box layouts have a main slot and a second slot. Normally the screen is in the main
@@ -562,21 +669,12 @@ export class StudioMixer {
     if (layout === 'trio') {
       // One large box with two stacked beside it. Starts as screen large, webcam top, phone
       // bottom; each turn moves every picture one place clockwise (large -> top -> bottom -> large).
-      const sw = Math.round(WIDTH * 0.3);
-      const sh = Math.round(sw * 9 / 16);
-      const bigW = WIDTH - sw - pad * 3;
-      const bigH = Math.min(HEIGHT - bottom - pad * 2, Math.round(bigW * 9 / 16));
-      const bigY = (HEIGHT - bottom - bigH) / 2;
-      const sideX = pad * 2 + bigW;
-      const stackY = (HEIGHT - bottom - (sh * 2 + pad)) / 2;
       const radius = (v) => (Number.isFinite(Number(v)) ? Number(v) : 12);
-      const turn = ((Math.round(Number(this.state.trioTurn) || 0) % 3) + 3) % 3;
-      const base = [sharedScreen, webcam, phone];
-      const order = [0, 1, 2].map((i) => base[(i - turn + 3) % 3]);
-      const boxes = [[pad, bigY, bigW, bigH], [sideX, stackY, sw, sh], [sideX, stackY + sh + pad, sw, sh]];
+      const order = trioOrder(this.state.trioTurn).map((name) => ({ screen: sharedScreen, camera: webcam, phone }[name]));
+      const boxes = layoutGeometry('trio', this.state.placement, bottom);
       const nameOf = (v) => (v === sharedScreen ? 'screen' : v === webcam ? 'camera' : 'phone');
       order.forEach((video, i) => {
-        const [x, y, w, h] = boxes[i];
+        const { x, y, w, h } = boxes[i];
         const fit = video === sharedScreen || (video === phone && phone.videoWidth < phone.videoHeight) ? 'contain' : 'cover';
         this.drawVideoBox(video, x, y, w, h, fit, radius(video === sharedScreen ? this.state.screenRadius : this.state.cameraRadius));
         this.slots.push({ source: nameOf(video), x, y, w, h });
@@ -589,75 +687,45 @@ export class StudioMixer {
       else this.drawCenteredLogo(0.32);
     } else if (layout === 'screen') {
       this.drawVideoBox(screen, 0, 0, WIDTH, HEIGHT, fitOf(screen) === 'cover' && screen === phone ? 'cover' : 'contain');
-    } else if (layout === 'pip' || layout === 'cameraPip') {
-      // Full frame, plus a framed small box floating at the chosen spot (above the ticker)
-      place(first, 0, 0, WIDTH, HEIGHT);
-      const { side, align, size } = this.placementFor(layout);
-      const w = Math.round(WIDTH * size);
-      const h = Math.round(w * 9 / 16);
-      const m = 32;
-      const usableH = HEIGHT - bottom;
-      const along = (start, length, box) => (align === 'start' ? start + m : align === 'end' ? start + length - box - m : start + (length - box) / 2);
-      let x;
-      let y;
-      if (side === 'top' || side === 'bottom') {
-        x = along(0, WIDTH, w);
-        y = side === 'top' ? m : usableH - h - m;
-      } else {
-        x = side === 'left' ? m : WIDTH - w - m;
-        y = along(0, usableH, h);
-      }
-      place(second, x, y, w, h, true);
-    } else if (layout === 'side') {
-      // The small box sits beside the big one; making it bigger makes the big one smaller
-      const { side, align, size } = this.placementFor(layout);
-      const sw = Math.round(WIDTH * size);
-      const sh = Math.round(sw * 9 / 16);
-      const along = (start, length, box) => (align === 'start' ? start : align === 'end' ? start + length - box : start + (length - box) / 2);
-      if (side === 'left' || side === 'right') {
-        const bigW = WIDTH - sw - pad * 3;
-        const bigH = Math.min(HEIGHT - pad * 2, Math.round(bigW * 9 / 16));
-        const bigX = side === 'right' ? pad : pad * 2 + sw;
-        const bigY = (HEIGHT - bigH) / 2;
-        place(first, bigX, bigY, bigW, bigH);
-        place(second, side === 'right' ? pad * 2 + bigW : pad, along(bigY, bigH, sh), sw, sh);
-      } else {
-        const bigH = HEIGHT - sh - pad * 3;
-        const bigW = Math.min(WIDTH - pad * 2, Math.round(bigH * 16 / 9));
-        const bigX = (WIDTH - bigW) / 2;
-        const bigY = side === 'bottom' ? pad : pad * 2 + sh;
-        place(first, bigX, bigY, bigW, bigH);
-        place(second, along(bigX, bigW, sw), side === 'bottom' ? pad * 2 + bigH : pad, sw, sh);
-      }
-    } else if (layout === 'splitTall') {
-      // Two equal halves, full height
-      const w = (WIDTH - pad * 3) / 2;
-      const h = HEIGHT - bottom - pad * 2;
-      place(first, pad, pad, w, h);
-      place(second, pad * 2 + w, pad, w, h);
-    } else if (layout === 'split') {
-      const w = (WIDTH - pad * 3) / 2;
-      const h = Math.round(w * 9 / 16);
-      const y = (HEIGHT - h) / 2;
-      place(first, pad, y, w, h);
-      place(second, pad * 2 + w, y, w, h);
+    } else {
+      // Two boxes: the main slot (first) and the second slot, placed by layoutGeometry
+      layoutGeometry(layout, this.state.placement, bottom).forEach((b) => {
+        place(b.slot === 'first' ? first : second, b.x, b.y, b.w, b.h, b.framed);
+      });
     }
   }
 
-  // Where the small box goes in a layout: { side: top|right|bottom|left, align: start|center|end, size: 0.1-0.45 }
-  placementFor(layout) {
-    const defaults = {
-      side: { pos: 'right-center', size: 30 },
-      pip: { pos: 'bottom-end', size: 27 },
-      cameraPip: { pos: 'bottom-end', size: 30 }
-    };
-    const chosen = { ...defaults[layout], ...((this.state.placement || {})[layout] || {}) };
-    const [side, align] = String(chosen.pos).split('-');
-    return {
-      side: ['top', 'right', 'bottom', 'left'].includes(side) ? side : 'right',
-      align: ['start', 'center', 'end'].includes(align) ? align : 'center',
-      size: Math.min(45, Math.max(10, Number(chosen.size) || 30)) / 100
-    };
+  // A custom layout: each box (fractions of the frame) shows its source, in order (last on top).
+  // A box whose source isn't on (no phone, no shared screen) is left out.
+  drawCustomLayout(boxes) {
+    this.slots = [];
+    const sources = { camera: this.cameraVideo, screen: this.screenVideo, phone: this.phoneVideo };
+    const radiusOf = (value) => (Number.isFinite(Number(value)) ? Number(value) : 12);
+    let drew = false;
+    (boxes || []).forEach((b) => {
+      const video = sources[b.source];
+      if (!hasFrame(video)) return;
+      let x = b.x * WIDTH;
+      let y = b.y * HEIGHT;
+      let w = b.w * WIDTH;
+      let h = b.h * HEIGHT;
+      const shape = ['square', 'circle'].includes(b.shape) ? b.shape : 'rect';
+      if (shape !== 'rect') {
+        const side = Math.min(w, h);
+        x += (w - side) / 2;
+        y += (h - side) / 2;
+        w = side;
+        h = side;
+      }
+      const full = w >= WIDTH - 1 && h >= HEIGHT - 1;
+      // The camera fills its box; a shared screen is shown whole; an upright phone is shown whole
+      const fit = b.source === 'camera' || (b.source === 'phone' && video.videoWidth > video.videoHeight * 1.2) ? 'cover' : 'contain';
+      const radius = full ? 0 : radiusOf(b.source === 'camera' ? this.state.cameraRadius : this.state.screenRadius);
+      this.drawVideoBox(video, x, y, w, h, fit, radius, shape);
+      this.slots.push({ source: b.source, x, y, w, h });
+      drew = true;
+    });
+    if (!drew) this.drawCenteredLogo(0.32);
   }
 
   // Which drawn box (camera or screen) is at this point of the frame (canvas pixels), if any.
@@ -676,28 +744,82 @@ export class StudioMixer {
     ctx.drawImage(logo, (WIDTH - w) / 2, (HEIGHT - h) / 2 + yShift, w, h);
   }
 
-  // textColor: the words; numberColor: the countdown's big numbers (defaults to textColor)
-  drawCard(text, big, textColor = '#ffffff', numberColor = '') {
+  // textColor: the words; numberColor: the countdown's big numbers (defaults to textColor);
+  // numberSize: how big the countdown numbers are (1 = normal, 0.5 to 2.5); numberFont: an id
+  // from COUNTDOWN_FONTS. Logo, numbers and words are stacked and centred; big numbers shrink
+  // the logo to make room. numberPos ({ x, y }, fractions of the frame): the numbers' centre when
+  // they were dragged somewhere on the preview; the logo and words then stay as on a title card.
+  // this.countdownBox: where the numbers were drawn (canvas pixels), for the preview's handles.
+  drawCard(text, big, textColor = '#ffffff', numberColor = '', numberSize = 1, numberFontId = '', numberPos = null) {
     const { ctx } = this;
+    this.countdownBox = null;
+    const placed = !!big && numberPos && Number.isFinite(Number(numberPos.x)) && Number.isFinite(Number(numberPos.y));
+    if (placed) {
+      this.drawCard(text, '', textColor);
+      const { family, weight, size } = this.countdownFont(big, numberSize, numberFontId);
+      ctx.save();
+      ctx.font = `${weight} ${size}px ${family}`;
+      // Kept inside the picture, however far it was dragged
+      const w = ctx.measureText(big).width;
+      const cx = clampNum(Number(numberPos.x) * WIDTH, w / 2 + 16, WIDTH - w / 2 - 16);
+      const cy = clampNum(Number(numberPos.y) * HEIGHT, size / 2 + 8, HEIGHT - size / 2 - 8);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = numberColor || textColor;
+      ctx.shadowColor = isDark(numberColor || textColor) ? 'rgba(255,255,255,0.55)' : 'rgba(0,0,0,0.45)';
+      ctx.shadowBlur = 12;
+      ctx.fillText(big, cx, cy);
+      ctx.restore();
+      this.countdownBox = { x: cx - w / 2, y: cy - size / 2, w, h: size };
+      return;
+    }
     const lines = (text || '').split('\n').map((l) => l.trim()).filter(Boolean);
     const hasBig = !!big;
-    this.drawCenteredLogo(hasBig ? 0.22 : 0.3, -HEIGHT * (hasBig ? 0.2 : 0.1));
     ctx.textAlign = 'center';
     // A soft glow that contrasts with the text: dark behind light text, light behind dark text
     const glowFor = (color) => (isDark(color) ? 'rgba(255,255,255,0.55)' : 'rgba(0,0,0,0.45)');
-    ctx.fillStyle = numberColor || textColor;
-    ctx.shadowColor = glowFor(numberColor || textColor);
-    ctx.shadowBlur = 12;
-    let y = HEIGHT * (hasBig ? 0.5 : 0.62);
-    if (hasBig) {
-      ctx.font = `700 150px ${FONT}`;
+    if (!hasBig) {
+      this.drawCenteredLogo(0.3, -HEIGHT * 0.1);
+    } else {
+      const { family, weight, size: numberFont } = this.countdownFont(big, numberSize, numberFontId);
+      const face = { weight };
+      const lineHeights = lines.map((_, i) => (i === 0 ? 46 : 32) * 1.45);
+      const wordsH = lines.length ? lineHeights.reduce((a, b) => a + b, 0) + 12 : 0;
+      // The logo gets what's left (at most its normal size); too small and it's left out
+      const logoMax = HEIGHT * 0.22;
+      const logoH = Math.min(logoMax, HEIGHT - 50 - numberFont - wordsH - 30);
+      const showLogo = logoH >= 50 && (this.state.logo || this.churchLogo);
+      const total = (showLogo ? logoH + 30 : 0) + numberFont + wordsH;
+      let y = Math.max(20, (HEIGHT - total) / 2);
+      if (showLogo) {
+        this.drawCenteredLogo(logoH / HEIGHT, y + logoH / 2 - HEIGHT / 2);
+        y += logoH + 30;
+      }
+      ctx.fillStyle = numberColor || textColor;
+      ctx.shadowColor = glowFor(numberColor || textColor);
+      ctx.shadowBlur = 12;
       ctx.textBaseline = 'middle';
-      ctx.fillText(big, WIDTH / 2, y + 40);
-      y += 150;
+      ctx.font = `${face.weight} ${numberFont}px ${family}`;
+      ctx.fillText(big, WIDTH / 2, y + numberFont / 2);
+      const numberW = ctx.measureText(big).width;
+      this.countdownBox = { x: (WIDTH - numberW) / 2, y, w: numberW, h: numberFont };
+      y += numberFont + 12;
+      ctx.fillStyle = textColor;
+      ctx.shadowColor = glowFor(textColor);
+      lines.forEach((line, i) => {
+        fitFont(ctx, line, i === 0 ? 600 : 400, i === 0 ? 46 : 32, WIDTH - 160);
+        ctx.fillText(line, WIDTH / 2, y + lineHeights[i] / 2);
+        y += lineHeights[i];
+      });
+      ctx.shadowBlur = 0;
+      ctx.textBaseline = 'alphabetic';
+      return;
     }
     ctx.fillStyle = textColor;
     ctx.shadowColor = glowFor(textColor);
+    ctx.shadowBlur = 12;
     ctx.textBaseline = 'middle';
+    let y = HEIGHT * 0.62;
     lines.forEach((line, i) => {
       const size = fitFont(ctx, line, i === 0 ? 600 : 400, i === 0 ? 46 : 32, WIDTH - 160);
       ctx.fillText(line, WIDTH / 2, y);
@@ -705,6 +827,24 @@ export class StudioMixer {
     });
     ctx.shadowBlur = 0;
     ctx.textBaseline = 'alphabetic';
+  }
+
+  // The countdown numbers' font and size (px), shrunk if needed to fit the frame's width.
+  // A canvas only uses a web font once it has loaded: ask for it, and use the usual font until then.
+  countdownFont(big, numberSize, numberFontId) {
+    const { ctx } = this;
+    const face = countdownFont(numberFontId);
+    const family = `"${face.family}", ${FONT}`;
+    if (face.id && document.fonts?.load && !document.fonts.check(`${face.weight} 40px "${face.family}"`)) {
+      document.fonts.load(`${face.weight} 40px "${face.family}"`).catch(() => {});
+    }
+    let size = Math.round(150 * clampNum(Number(numberSize) || 1, 0.3, 3));
+    ctx.font = `${face.weight} ${size}px ${family}`;
+    while (size > 20 && ctx.measureText(big).width > WIDTH - 80) {
+      size -= 4;
+      ctx.font = `${face.weight} ${size}px ${family}`;
+    }
+    return { family, weight: face.weight, size };
   }
 
   drawLogoBug() {
@@ -854,7 +994,7 @@ export class StudioMixer {
 
     if (scene.kind === 'countdown') {
       const left = (scene.endsAt || 0) - Date.now();
-      this.drawCard(scene.text, left > 0 ? formatCountdown(left) : '0:00', scene.textColor || '#ffffff', scene.numberColor || '');
+      this.drawCard(scene.text, left > 0 ? formatCountdown(left) : '0:00', scene.textColor || '#ffffff', scene.numberColor || '', scene.numberSize || 1, scene.numberFont || '', scene.numberPos || null);
     } else if (scene.kind === 'card') {
       this.drawCard(scene.text, '', scene.textColor || '#ffffff');
     } else if (scene.kind === 'media') {

@@ -1,5 +1,5 @@
 /* Fonts offered in the newsletter editor (utils/newsletterFonts.js) */
-@import url('https://fonts.googleapis.com/css2?family=Luckiest+Guy&family=Bangers&family=Fredoka+One&family=Pacifico&family=Righteous&family=Chewy&family=Bungee&family=Permanent+Marker&family=Indie+Flower&family=Shadows+Into+Light&family=Playfair+Display:wght@400;700&family=Montserrat:wght@400;600;700&family=Poppins:wght@400;600;700&family=Caveat:wght@400;700&family=Fredoka:wght@400;500;600;700&family=Varela+Round&family=Comfortaa:wght@400;700&family=Nunito:wght@400;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Luckiest+Guy&family=Bangers&family=Fredoka+One&family=Pacifico&family=Righteous&family=Chewy&family=Bungee&family=Permanent+Marker&family=Indie+Flower&family=Shadows+Into+Light&family=Playfair+Display:wght@400;700&family=Montserrat:wght@400;600;700&family=Poppins:wght@400;600;700&family=Caveat:wght@400;700&family=Fredoka:wght@400;500;600;700&family=Varela+Round&family=Comfortaa:wght@400;700&family=Nunito:wght@400;600;700&family=Oswald:wght@700&family=Bebas+Neue&family=Roboto+Mono:wght@700&family=Orbitron:wght@700&display=swap');
 
 @tailwind base;
 @tailwind components;

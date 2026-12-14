@@ -24,10 +24,12 @@ export const DEFAULT_LIBRARY = {
     { id: 'welcome', text: `Welcome to ${CHURCH_NAME} · Bienvenidos a ${CHURCH_NAME_ES}` }
   ],
   qrCodes: [],
+  layouts: [], // custom layouts: { id: 'custom-…', name, boxes: [{ source: camera|screen|phone, x, y, w, h, shape }] } (fractions of the frame; last box on top)
   stream: { title: '', privacy: 'public', description: '' } // YouTube broadcast details (automatic setup)
 };
 
-const LIBRARY_KEYS = ['scenes', 'lowerThirds', 'tickers', 'qrCodes', 'stream'];
+const LIBRARY_KEYS = ['scenes', 'lowerThirds', 'tickers', 'qrCodes', 'layouts', 'stream'];
+export const isCustomLayout = (id) => String(id || '').startsWith('custom-');
 const validFor = (key, value) => (key === 'stream' ? !!value && typeof value === 'object' && !Array.isArray(value) : Array.isArray(value));
 const MAX_DATA_URL = 950_000;
 
@@ -106,6 +108,29 @@ export const removeAsset = (id) => deleteDoc(doc(db, 'liveStudioAssets', id));
 // Shared by every open studio, so a co-host on another computer can switch scenes, layouts,
 // graphics and captions while the streaming computer sends the video.
 
+// Fonts for a countdown's numbers (free Google Fonts from src/index.css; '' = the studio's usual font)
+export const COUNTDOWN_FONTS = [
+  { id: '', label: 'Default', family: 'Inter', weight: 700 },
+  { id: 'montserrat', label: 'Montserrat', family: 'Montserrat', weight: 700 },
+  { id: 'poppins', label: 'Poppins', family: 'Poppins', weight: 700 },
+  { id: 'oswald', label: 'Oswald', family: 'Oswald', weight: 700 },
+  { id: 'bebas', label: 'Bebas Neue', family: 'Bebas Neue', weight: 400 },
+  { id: 'robotomono', label: 'Roboto Mono', family: 'Roboto Mono', weight: 700 },
+  { id: 'orbitron', label: 'Orbitron (digital)', family: 'Orbitron', weight: 700 },
+  { id: 'playfair', label: 'Playfair Display', family: 'Playfair Display', weight: 700 },
+  { id: 'caslon', label: 'Libre Caslon', family: 'Libre Caslon Text', weight: 700 },
+  { id: 'fredoka', label: 'Fredoka', family: 'Fredoka', weight: 600 },
+  { id: 'comfortaa', label: 'Comfortaa', family: 'Comfortaa', weight: 700 },
+  { id: 'righteous', label: 'Righteous', family: 'Righteous', weight: 400 },
+  { id: 'bungee', label: 'Bungee', family: 'Bungee', weight: 400 },
+  { id: 'bangers', label: 'Bangers', family: 'Bangers', weight: 400 },
+  { id: 'luckiest', label: 'Luckiest Guy', family: 'Luckiest Guy', weight: 400 },
+  { id: 'marker', label: 'Permanent Marker', family: 'Permanent Marker', weight: 400 },
+  { id: 'pacifico', label: 'Pacifico', family: 'Pacifico', weight: 400 },
+  { id: 'caveat', label: 'Caveat', family: 'Caveat', weight: 700 }
+];
+export const countdownFont = (id) => COUNTDOWN_FONTS.find((f) => f.id === (id || '')) || COUNTDOWN_FONTS[0];
+
 export const DEFAULT_CONTROL = {
   sceneId: 'live',
   sceneEndsAt: 0,
@@ -127,7 +152,7 @@ export const DEFAULT_CONTROL = {
   lowerThird: null,
   ticker: null,
   qr: null,
-  micVolume: 1, // the streaming computer's microphone volume: 1 = normal, up to 10
+  micVolume: 1, // the streaming computer's microphone volume: 1 = normal, up to 20
   phoneToken: '' // the phone camera link (livePhoneLinks/<token>), shared so a co-host can show its QR code
 };
 
