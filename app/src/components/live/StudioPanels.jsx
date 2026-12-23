@@ -7,7 +7,7 @@ import QRCode from 'qrcode';
 import { db } from '../../firebase/config';
 import { AMBIENT_STYLES } from '../../utils/ambientMusic';
 import { LOWER_THIRD_STYLES, drawLowerThirdSample, loadLowerThirdFonts, styleHasFrame } from '../../utils/lowerThirds';
-import { addAsset, addGifOverlay, addVideo, isGifAsset, isGifFile, isVideoAsset, newId, removeAsset, removeVideo } from '../../utils/liveStudioLibrary';
+import { GRAPHIC_FILES, addGraphic, addVideo, isGifAsset, isVideoAsset, newId, removeAsset, removeVideo } from '../../utils/liveStudioLibrary';
 
 export const darkInput = 'w-full px-3 py-2 rounded-lg bg-white/10 border border-white/10 text-white placeholder-white/40 focus:ring-2 focus:ring-church-blue focus:border-transparent outline-none';
 const sectionTitle = 'text-sm font-semibold text-white/90';
@@ -400,13 +400,7 @@ export const GraphicsPanel = ({ assets, active, onToggle, clip, onClip }) => {
     setBusy(kind);
     setError('');
     try {
-      if (kind === 'background' && (file.type.startsWith('video/') || /\.(mp4|mov|m4v|webm)$/i.test(file.name))) {
-        await addVideo(file, (p) => setBusy(`${kind}:${Math.round(p * 100)}`), 'background');
-      } else if (kind === 'overlay' && isGifFile(file)) {
-        await addGifOverlay(file, (p) => setBusy(`${kind}:${Math.round(p * 100)}`));
-      } else {
-        await addAsset(kind, file);
-      }
+      await addGraphic(kind, file, (p) => setBusy(`${kind}:${Math.round(p * 100)}`));
     } catch (err) {
       console.error('Upload failed:', err);
       setError(err.message || 'Upload failed.');
@@ -448,7 +442,7 @@ export const GraphicsPanel = ({ assets, active, onToggle, clip, onClip }) => {
               className="aspect-video rounded-lg bg-white/5 hover:bg-white/10 flex items-center justify-center text-white/80" aria-label={`Upload a ${title.toLowerCase()}`}>
               {busy.split(':')[0] === kind ? <span className="text-xs">Uploading…{busy.includes(':') ? ` ${busy.split(':')[1]}%` : ''}</span> : <Icon d={ICONS.plus} className="w-6 h-6" />}
             </button>
-            <input ref={(el) => { inputs.current[kind] = el; }} type="file" accept={kind === 'background' ? 'image/png,image/jpeg,image/webp,video/mp4,video/quicktime,video/webm,.mp4,.mov,.m4v,.webm' : kind === 'overlay' ? 'image/png,image/jpeg,image/webp,image/gif,.gif' : 'image/png,image/jpeg,image/webp'} className="hidden"
+            <input ref={(el) => { inputs.current[kind] = el; }} type="file" accept={GRAPHIC_FILES[kind]} className="hidden"
               onChange={(e) => { upload(kind, e.target.files?.[0]); e.target.value = ''; }} />
           </div>
         </section>
@@ -469,16 +463,16 @@ const LowerThirdSample = ({ item, className = '' }) => {
   return <canvas ref={ref} width={640} height={360} className={`w-full rounded-lg ${className}`} />;
 };
 
-const LowerThirdForm = ({ item, onSave, onClose }) => {
+export const LowerThirdForm = ({ item, onSave, onClose, saving, saveError }) => {
   const [title, setTitle] = useState(item.title || '');
   const [subtitle, setSubtitle] = useState(item.subtitle || '');
-  const [style, setStyle] = useState(item.style || 'teal');
+  const [style, setStyle] = useState(item.style || (item.id ? 'classic' : 'teal'));
   const [frame, setFrame] = useState(!!item.frame);
   const [error, setError] = useState('');
   const sample = useMemo(() => ({ title: title.trim() || 'Your Name', subtitle: subtitle.trim(), style, frame: frame && styleHasFrame(style) }), [title, subtitle, style, frame]);
   return (
-    <Modal title={item.id ? 'Edit lower third' : 'Add a lower third'} onClose={onClose} error={error}
-      onSubmit={() => { if (!title.trim()) { setError('Add a name or title.'); return; } onSave({ id: item.id || newId(), title: title.trim(), subtitle: subtitle.trim(), style, frame: frame && styleHasFrame(style) }); }}>
+    <Modal title={item.id ? 'Edit lower third' : 'Add a lower third'} onClose={onClose} saving={saving} error={error || saveError}
+      onSubmit={() => { if (!title.trim()) { setError('Add a name or title.'); return; } setError(''); onSave({ id: item.id || newId(), title: title.trim(), subtitle: subtitle.trim(), style, frame: frame && styleHasFrame(style) }); }}>
       <Field label="Name or title"><input autoFocus type="text" maxLength={80} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Pastor Name" className={darkInput} /></Field>
       <Field label="Second line (optional)" hint="A | between words is drawn in the style's accent color.">
         <input type="text" maxLength={100} value={subtitle} onChange={(e) => setSubtitle(e.target.value)} placeholder="e.g. Pastor | Your Church Name" className={darkInput} />
@@ -505,12 +499,12 @@ const LowerThirdForm = ({ item, onSave, onClose }) => {
   );
 };
 
-const TickerForm = ({ item, onSave, onClose }) => {
+export const TickerForm = ({ item, onSave, onClose, saving, saveError }) => {
   const [text, setText] = useState(item.text || '');
   const [error, setError] = useState('');
   return (
-    <Modal title={item.id ? 'Edit ticker message' : 'Add a ticker message'} onClose={onClose} error={error}
-      onSubmit={() => { if (!text.trim()) { setError('Type a message.'); return; } onSave({ id: item.id || newId(), text: text.trim() }); }}>
+    <Modal title={item.id ? 'Edit ticker message' : 'Add a ticker message'} onClose={onClose} saving={saving} error={error || saveError}
+      onSubmit={() => { if (!text.trim()) { setError('Type a message.'); return; } setError(''); onSave({ id: item.id || newId(), text: text.trim() }); }}>
       <Field label="Message" hint="Scrolls along the bottom of the stream.">
         <textarea autoFocus rows={3} maxLength={300} value={text} onChange={(e) => setText(e.target.value)} className={darkInput} />
       </Field>

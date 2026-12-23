@@ -22,6 +22,16 @@ service firebase.storage {
       allow write: if isMember() && isImageUnder(5 * 1024 * 1024);
     }
 
+    // Pictures and videos for the church TV (Manage Announcements)
+    match /announcements/{fileName} {
+      allow read: if true;
+      allow write: if isMember()
+                   && (isImageUnder(5 * 1024 * 1024)
+                       || (fileName.matches('^[0-9a-f-]+[.]mp4$')
+                           && request.resource.contentType == 'video/mp4'
+                           && request.resource.size <= 200 * 1024 * 1024));
+    }
+
     // Share page pictures: the church's share page (stored as 'church'); any member can change them
     match /sharePageAvatars/{spaceId} {
       allow read: if true;

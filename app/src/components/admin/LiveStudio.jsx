@@ -15,12 +15,15 @@ import { collection, deleteDoc, doc, limitToLast, onSnapshot, orderBy, query } f
 import { httpsCallable } from 'firebase/functions';
 import { db, functions } from '../../firebase/config';
 import { useMemberAuth } from '../../context/MemberAuthContext';
-import { StudioMixer, LAYOUTS, WIDTH, HEIGHT, layoutGeometry, loadImage, trioOrder } from '../../utils/liveMixer';
-import { COUNTDOWN_FONTS, addVideo, countdownFont, isCustomLayout, isGifAsset, isVideoAsset, loadClip, newId, postMonitor, useStudioControl, useStudioLibrary, useStudioMonitor } from '../../utils/liveStudioLibrary';
+import { StudioMixer, LAYOUTS, WIDTH, HEIGHT, fixedSources, layoutGeometry, loadImage } from '../../utils/liveMixer';
+import { isCustomLayout, isGifAsset, isVideoAsset, loadClip, newId, postMonitor, sceneChanges, useStudioControl, useStudioLibrary, useStudioMonitor } from '../../utils/liveStudioLibrary';
 import { HelperStream, INSTALL_COMMAND, getHelperStatus } from '../../utils/streamHelper';
 import { usePhoneCamera } from '../../utils/phoneCamera';
+import { useStreamerLock } from '../../utils/streamerLock';
+import { BASIC_LAYOUTS, LayoutIcon, PICTURES, PICTURE_CHOICES, SOURCE_STYLE, SourceLegend, camerasShown, labelFor, layoutSources } from '../live/LayoutIcons';
 import { LocalRecorder, canPickFile, canRecord, canUseFolder, chooseRecordingsFolder, createRecordingFile, folderAllowed, formatBytes, getSavedFolder, pickRecordingFile, recordingName } from '../../utils/localRecorder';
 import PhoneCameraModal from '../live/PhoneCameraModal';
+import { PhoneCameraSwitcher } from '../live/PhoneCameraSwitcher';
 import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, rectSortingStrategy, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
@@ -29,6 +32,7 @@ import {
   CaptionsPanel, ChatPanel, DestinationsPanel, Field, GraphicsPanel, Icon, ICONS, Modal, MusicPanel, QrPanel,
   darkInput, qrDataUrl
 } from '../live/StudioPanels';
+import { STAY, SceneForm, countdownThen, sceneAfter } from '../live/SceneForm';
 
 const callLiveStream = httpsCallable(functions, 'liveStream');
 
@@ -67,13 +71,6 @@ const PANELS = [
   { id: 'music', label: 'Music', icon: ICONS.music }
 ];
 
-const SCENE_KINDS = {
-  live: 'Live (camera and screen)',
-  countdown: 'Countdown',
-  card: 'Title card',
-  media: 'Media (intro or outro video)'
-};
-
 // One scene in the list; children get the drag handle's props
 const SortableScene = ({ id, children }) => {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
@@ -85,190 +82,6 @@ const SortableScene = ({ id, children }) => {
   );
 };
 
-// A Media scene's "next scene in the list" (Live if it's the last one)
-const NEXT_IN_LIST = 'next';
-// A countdown's next scene: '' = Live, NEXT_IN_LIST, a scene id, or STAY. Older countdowns only had
-// thenLive (true = Live, false = stay).
-const STAY = 'stay';
-const countdownThen = (scene) => scene.countdownThen ?? (scene.thenLive === false ? STAY : '');
-const sceneAfter = (scenes, scene, liveScene) => {
-  if (scene.thenSceneId === NEXT_IN_LIST) {
-    const i = scenes.findIndex((s) => s.id === scene.id);
-    return (i >= 0 && scenes[i + 1]) || liveScene;
-  }
-  return scenes.find((s) => s.id === scene.thenSceneId && s.id !== scene.id) || liveScene;
-};
-
-// ---------- Scene editor ----------
-
-const TEXT_COLORS = [
-  { value: '#ffffff', label: 'White' },
-  { value: '#10295e', label: 'Navy' },
-  { value: '#18202d', label: 'Black' },
-  { value: '#e6252e', label: 'Red' },
-  { value: '#e7bd49', label: 'Gold' }
-];
-
-// Swatches plus a custom color; '' (for the countdown numbers) means "same as the text"
-const ColorChoice = ({ label, value, onChange, allowSame }) => (
-  <div>
-    <span className="block text-sm font-medium text-white/80 mb-1">{label}</span>
-    <div className="flex flex-wrap items-center gap-2">
-      {allowSame && (
-        <button type="button" onClick={() => onChange('')}
-          className={`px-2 h-8 rounded-full text-xs border ${!value ? 'border-church-blue ring-2 ring-church-blue' : 'border-white/20'}`}>Same as text</button>
-      )}
-      {TEXT_COLORS.map((c) => (
-        <button key={c.value} type="button" onClick={() => onChange(c.value)} title={c.label} aria-label={c.label}
-          className={`w-8 h-8 rounded-full border-2 ${value?.toLowerCase() === c.value ? 'border-church-blue ring-2 ring-church-blue' : 'border-white/30'}`}
-          style={{ background: c.value }} />
-      ))}
-      <label className="flex items-center gap-1.5 text-xs text-white/70 cursor-pointer">
-        <input type="color" value={value || '#ffffff'} onChange={(e) => onChange(e.target.value)} className="w-8 h-8 rounded cursor-pointer bg-transparent" />
-        Custom
-      </label>
-    </div>
-  </div>
-);
-
-const SceneForm = ({ scene, scenes, backgrounds, videos, onSave, onDelete, onClose }) => {
-  const [draft, setDraft] = useState({ name: '', kind: 'card', text: '', minutes: 5, backgroundId: '', thenLive: true, textColor: '#ffffff', numberColor: '', videoId: '', thenSceneId: NEXT_IN_LIST, ...scene });
-  const [error, setError] = useState('');
-  const [progress, setProgress] = useState(null);
-  const fileRef = useRef(null);
-  const set = (changes) => setDraft((d) => ({ ...d, ...changes }));
-  const otherScenes = scenes.filter((s) => s.id !== draft.id);
-  const upload = async (file) => {
-    if (!file) return;
-    setError('');
-    setProgress(0);
-    try {
-      const id = await addVideo(file, setProgress);
-      setDraft((d) => ({ ...d, videoId: id, name: d.name || file.name.replace(/\.[^.]+$/, '').slice(0, 40) }));
-    } catch (err) {
-      console.error('Video upload failed:', err);
-      setError(err.message || 'Upload failed.');
-    }
-    setProgress(null);
-  };
-  return (
-    <Modal title={scene.id ? 'Edit scene' : 'Add a scene'} onClose={onClose} error={error}
-      onSubmit={() => {
-        if (progress !== null) { setError('Wait for the video to finish uploading.'); return; }
-        if (!draft.name.trim()) { setError('Give the scene a name.'); return; }
-        if (draft.kind === 'media' && !videos.some((v) => v.id === draft.videoId)) { setError('Choose or upload a video.'); return; }
-        const minutes = Math.min(180, Math.max(0.25, Number(draft.minutes) || 5));
-        onSave({ ...draft, id: draft.id || newId(), name: draft.name.trim().slice(0, 40), text: (draft.text || '').slice(0, 300), minutes });
-      }}>
-      <Field label="Name"><input autoFocus type="text" maxLength={40} value={draft.name} onChange={(e) => set({ name: e.target.value })} placeholder="e.g. Before service" className={darkInput} /></Field>
-      <Field label="Type">
-        <select value={draft.kind} onChange={(e) => set({ kind: e.target.value })} className={darkInput}>
-          {Object.entries(SCENE_KINDS).map(([id, label]) => <option key={id} value={id} className="text-black">{label}</option>)}
-        </select>
-      </Field>
-      {draft.kind === 'media' && (
-        <>
-          <Field label="Video" hint="Plays full screen with its sound. MP4 works best (up to 300 MB).">
-            <div className="flex gap-2">
-              <select value={draft.videoId || ''} onChange={(e) => set({ videoId: e.target.value })} className={darkInput}>
-                <option value="" className="text-black">Choose a video…</option>
-                {videos.map((v) => <option key={v.id} value={v.id} className="text-black">{v.name}</option>)}
-              </select>
-              <button type="button" onClick={() => fileRef.current?.click()} disabled={progress !== null}
-                className="flex-shrink-0 px-3 rounded-lg bg-white/10 hover:bg-white/15 text-sm font-medium disabled:opacity-60">
-                {progress !== null ? `Uploading ${Math.round(progress * 100)}%` : 'Upload'}
-              </button>
-              <input ref={fileRef} type="file" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.m4v,.webm" className="hidden"
-                onChange={(e) => { upload(e.target.files?.[0]); e.target.value = ''; }} />
-            </div>
-          </Field>
-          <Field label="When the video ends, switch to">
-            <select value={draft.thenSceneId || ''} onChange={(e) => set({ thenSceneId: e.target.value })} className={darkInput}>
-              <option value={NEXT_IN_LIST} className="text-black">
-                The next scene in the list{draft.id ? ` (now: ${sceneAfter(scenes, draft, { name: 'Live' }).name})` : ''}
-              </option>
-              <option value="" className="text-black">The Live scene</option>
-              {otherScenes.filter((s) => s.kind !== 'live').map((s) => <option key={s.id} value={s.id} className="text-black">{s.name}</option>)}
-            </select>
-          </Field>
-        </>
-      )}
-      {draft.kind !== 'live' && draft.kind !== 'media' && (
-        <Field label="Text" hint="The first line is large. Press Enter for more lines.">
-          <textarea rows={3} maxLength={300} value={draft.text} onChange={(e) => set({ text: e.target.value })} className={darkInput} />
-        </Field>
-      )}
-      {draft.kind !== 'live' && draft.kind !== 'media' && (
-        <ColorChoice label="Text color" value={draft.textColor || '#ffffff'} onChange={(v) => set({ textColor: v || '#ffffff' })} />
-      )}
-      {draft.kind === 'countdown' && (
-        <ColorChoice label="Countdown numbers color" value={draft.numberColor || ''} onChange={(v) => set({ numberColor: v })} allowSame />
-      )}
-      {draft.kind === 'countdown' && (
-        <Field label="Countdown numbers size">
-          <div className="flex items-center gap-3">
-            <input type="range" min="0.5" max="2.5" step="0.05" value={Number(draft.numberSize) || 1} onChange={(e) => set({ numberSize: Number(e.target.value) })}
-              className="w-full accent-church-blue" aria-label="Countdown numbers size" />
-            <span className="w-12 text-right text-sm tabular-nums text-white/80">{Math.round((Number(draft.numberSize) || 1) * 100)}%</span>
-            <button type="button" onClick={() => set({ numberSize: 1 })} className="text-xs text-white/60 hover:text-white hover:underline whitespace-nowrap">Reset</button>
-          </div>
-          <p className="mt-1 text-xs text-white/50">
-            While this countdown is on screen you can also drag the numbers on the preview to move them, or drag a corner to resize them.
-            {draft.numberPos && <> <button type="button" onClick={() => set({ numberPos: null })} className="text-white/80 hover:text-white underline">Put them back in the middle</button></>}
-          </p>
-        </Field>
-      )}
-      {draft.kind === 'countdown' && (
-        <Field label="Countdown numbers font">
-          <div className="flex items-center gap-3">
-            <select value={draft.numberFont || ''} onChange={(e) => set({ numberFont: e.target.value })} className={darkInput}>
-              {COUNTDOWN_FONTS.map((f) => <option key={f.id} value={f.id} className="text-black">{f.label}</option>)}
-            </select>
-            <span className="shrink-0 text-3xl text-white" style={{ fontFamily: `"${countdownFont(draft.numberFont).family}", sans-serif`, fontWeight: countdownFont(draft.numberFont).weight }}>12:34</span>
-          </div>
-        </Field>
-      )}
-      {draft.kind === 'countdown' && (
-        <>
-          <Field label="Minutes"><input type="number" min="0.25" max="180" step="0.25" value={draft.minutes} onChange={(e) => set({ minutes: e.target.value })} className={darkInput} /></Field>
-          <Field label="When it reaches zero, switch to">
-            <select value={countdownThen(draft)} onChange={(e) => set({ countdownThen: e.target.value, thenLive: e.target.value !== STAY })} className={darkInput}>
-              <option value="" className="text-black">The Live scene</option>
-              <option value={NEXT_IN_LIST} className="text-black">
-                The next scene in the list{draft.id ? ` (now: ${sceneAfter(scenes, { ...draft, thenSceneId: NEXT_IN_LIST }, { name: 'Live' }).name})` : ''}
-              </option>
-              {otherScenes.filter((s) => s.kind !== 'live').map((s) => <option key={s.id} value={s.id} className="text-black">{s.name}</option>)}
-              <option value={STAY} className="text-black">Stay on the countdown (shows 0:00)</option>
-            </select>
-          </Field>
-        </>
-      )}
-      <div>
-        <span className="block text-sm font-medium text-white/80 mb-1">In this scene</span>
-        <div className="flex flex-wrap gap-x-5 gap-y-2">
-          <label className="flex items-center gap-2 text-sm text-white/80">
-            <input type="checkbox" checked={!draft.micOff} onChange={(e) => set({ micOff: !e.target.checked })} className="w-4 h-4 accent-church-blue" />
-            Microphone on
-          </label>
-          <label className="flex items-center gap-2 text-sm text-white/80">
-            <input type="checkbox" checked={!draft.cameraOff} onChange={(e) => set({ cameraOff: !e.target.checked })} className="w-4 h-4 accent-church-blue" />
-            Camera on
-          </label>
-        </div>
-        <p className="mt-1 text-xs text-white/50">Only while this scene is on screen; other scenes keep their own setting.{draft.kind !== 'live' ? ' (Title cards, countdowns and videos never show the camera.)' : ''}</p>
-      </div>
-      <Field label="Background" hint={draft.kind === 'media' ? 'Shown for a moment while the video loads.' : 'Upload backgrounds under Graphics.'}>
-        <select value={draft.backgroundId || ''} onChange={(e) => set({ backgroundId: e.target.value })} className={darkInput}>
-          <option value="" className="text-black">The studio's background</option>
-          {backgrounds.map((b) => <option key={b.id} value={b.id} className="text-black">{b.name}</option>)}
-        </select>
-      </Field>
-      {scene.id && (
-        <button type="button" onClick={onDelete} className="text-sm text-red-300 hover:underline">Delete this scene</button>
-      )}
-    </Modal>
-  );
-};
 
 // ---------- Device settings ----------
 
@@ -370,7 +183,11 @@ const POSITION_CELLS = [
   [1, 4, 'right-start'], [2, 4, 'right-center'], [3, 4, 'right-end'],
   [4, 1, 'bottom-start'], [4, 2, 'bottom-center'], [4, 3, 'bottom-end']
 ];
-const PLACEMENT_DEFAULTS = { side: { pos: 'right-center', size: 30 }, pip: { pos: 'bottom-end', size: 27 }, cameraPip: { pos: 'bottom-end', size: 30 } };
+const PLACEMENT_DEFAULTS = {
+  side: { pos: 'right-center', size: 30 }, cameraSide: { pos: 'right-center', size: 30 },
+  pip: { pos: 'bottom-end', size: 27 }, pipLarge: { pos: 'bottom-end', size: 40 },
+  cameraPip: { pos: 'bottom-end', size: 30 }, news: { pos: 'top-end', size: 42 }
+};
 
 const PlacementControls = ({ layout, placement, onChange }) => {
   const current = { ...PLACEMENT_DEFAULTS[layout], ...((placement || {})[layout] || {}) };
@@ -379,7 +196,7 @@ const PlacementControls = ({ layout, placement, onChange }) => {
     <div className="space-y-3">
       <div>
         <span className="block text-sm font-medium text-white/80 mb-1">Small box position</span>
-        <p className="text-xs text-white/50 mb-2">{layout === 'side' ? 'Beside the big box: the big box moves over to make room.' : 'Floating over the big picture.'}</p>
+        <p className="text-xs text-white/50 mb-2">{layout === 'side' || layout === 'cameraSide' ? 'Beside the big box: the big box moves over to make room.' : 'Floating over the big picture.'}</p>
         <div className="grid grid-cols-5 grid-rows-5 gap-1 w-56 h-36 mx-auto rounded-lg bg-white/5 p-1.5">
           {POSITION_CELLS.map(([row, col, pos]) => (
             <button key={pos} type="button" onClick={() => set({ pos })} aria-label={pos.replace('-', ' ')} aria-pressed={current.pos === pos}
@@ -440,7 +257,7 @@ const StyleModal = ({ shape, cameraRadius, screenRadius, layout, placement, onCh
 };
 
 // Layouts with a camera box and a screen box that can trade places
-const TWO_BOX = ['pip', 'cameraPip', 'side', 'split', 'splitTall'];
+const TWO_BOX = LAYOUTS.filter((l) => l.boxes.length === 2).map((l) => l.id);
 
 // GO LIVE asks first: which channels, and whether to save a recording on this computer.
 // With no channels ticked it only records (handy before YouTube or Facebook are set up).
@@ -569,8 +386,8 @@ const round4 = (v) => Math.round(v * 10000) / 10000;
 // The boxes of a built-in layout, as a starting point for a custom one
 const boxesFromPreset = (layoutId, swap) => {
   const preset = LAYOUTS.find((l) => l.id === layoutId) || LAYOUTS[0];
-  const cameraFirst = (layoutId === 'cameraPip') !== !!swap;
-  const sources = layoutId === 'camera' ? ['camera'] : layoutId === 'screen' ? ['screen']
+  const cameraFirst = !!preset.cameraFirst !== !!swap;
+  const sources = preset.sources ? fixedSources(preset, swap) : layoutId === 'camera' ? ['camera'] : layoutId === 'screen' ? ['screen']
     : layoutId === 'trio' ? ['screen', 'camera', 'phone'] : cameraFirst ? ['camera', 'screen'] : ['screen', 'camera'];
   return preset.boxes.map(([x, y, w, h], i) => ({ source: sources[i], x, y, w, h, shape: 'rect' }));
 };
@@ -649,69 +466,6 @@ const LayoutEditor = ({ boxes, selected, onSelect, onChange, onRecord }) => {
   );
 };
 
-// Each picture has its own color and symbol, so the camera, the shared screen and the phone are
-// easy to tell apart in the layout buttons and in the layout preview
-const PHONE_ICON = 'M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z';
-const SOURCE_STYLE = {
-  camera: { color: '#38bdf8', icon: ICONS.camera, name: 'Camera' },
-  screen: { color: '#34d399', icon: ICONS.screen, name: 'Shared screen' },
-  phone: { color: '#fbbf24', icon: PHONE_ICON, name: 'Phone' }
-};
-
-// Which two pictures a two-box layout shows (the phone can stand in for the webcam or the screen)
-const PICTURES = {
-  'screen-webcam': { cameraSource: 'webcam', second: 'screen' },
-  'screen-phone': { cameraSource: 'phone', second: 'screen' },
-  'phone-webcam': { cameraSource: 'webcam', second: 'phone' }
-};
-const PICTURE_CHOICES = [['screen-webcam', 'Screen + Camera'], ['screen-phone', 'Screen + Phone'], ['phone-webcam', 'Phone + Camera']];
-
-// The picture in each box of a built-in layout, in the order of its boxes (as layoutGeometry gives them)
-const layoutSources = (layoutId, { pictures = 'screen-webcam', swap = false, trioTurn = 0 } = {}) => {
-  if (layoutId === 'trio') return trioOrder(trioTurn);
-  const cam = pictures === 'screen-phone' ? 'phone' : 'camera';
-  const other = pictures === 'phone-webcam' ? 'phone' : 'screen';
-  if (layoutId === 'camera') return [cam];
-  if (layoutId === 'screen') return [other];
-  return (layoutId === 'cameraPip') !== !!swap ? [cam, other] : [other, cam];
-};
-
-// A layout's name, with "Phone" where the phone takes the camera's or the screen's place
-const labelFor = (label, pictures) => {
-  if (pictures === 'phone-webcam') return label.replace('Screen', 'Phone').replace('screen', 'phone');
-  if (pictures === 'screen-phone') return label.replace('Camera', 'Phone').replace('camera', 'phone');
-  return label;
-};
-
-const LayoutIcon = ({ boxes, sources = [] }) => (
-  <span className="relative block w-14 h-8">
-    {boxes.map(([x, y, w, h], i) => {
-      const st = SOURCE_STYLE[sources[i]];
-      return (
-        <span key={i} className={`absolute rounded-sm flex items-center justify-center ${i > 0 ? 'ring-1 ring-[#2a2a2f]' : ''} ${st ? '' : i === 0 ? 'bg-white/35' : 'bg-white/60'}`}
-          style={{ left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${h * 100}%`, ...(st ? { background: st.color, opacity: i === 0 && boxes.length > 1 && w >= 0.99 ? 0.55 : 0.9 } : {}) }}>
-          {st && w >= 0.3 && h >= 0.3 && (
-            <svg className="w-3 h-3 text-[#18181b]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d={st.icon} />
-            </svg>
-          )}
-        </span>
-      );
-    })}
-  </span>
-);
-
-// What each color means, under the layout buttons
-const SourceLegend = () => (
-  <div className="mt-2 flex flex-wrap justify-center gap-x-4 gap-y-1 text-xs text-white/60" aria-hidden="true">
-    {Object.values(SOURCE_STYLE).map((st) => (
-      <span key={st.name} className="flex items-center gap-1.5">
-        <span className="w-3 h-2 rounded-sm" style={{ background: st.color }} /> {st.name}
-      </span>
-    ))}
-  </div>
-);
-
 // Drawn over the preview while a layout is previewed (before Set): a mock-up of the layout, each
 // box labeled with its picture. A picture that isn't on yet is a dashed placeholder.
 // boxes: [{ source, x, y, w, h, shape }] in canvas pixels
@@ -758,7 +512,10 @@ const LiveStudio = () => {
   const [mixer, setMixer] = useState(null);
 
   const [role, setRoleState] = useState(readRole);
-  const streamer = role === 'stream';
+  // Only one studio is the streaming computer: while another one is, this one works as a co-host
+  // (streamer false). Being live or recording keeps the role (utils/streamerLock.js).
+  const lockBusyRef = useRef(false);
+  const wantsStream = role === 'stream';
   const setRole = (r) => {
     if (outRef.current) return; // can't switch while this computer is sending
     setRoleState(r);
@@ -768,6 +525,18 @@ const LiveStudio = () => {
   const { library, assets, saveList } = useStudioLibrary();
   const { control, updateControl, loaded: controlLoaded } = useStudioControl(uid);
   const [searchParams, setSearchParams] = useSearchParams();
+  const lock = useStreamerLock({ uid, wants: wantsStream, busyRef: lockBusyRef });
+  const streamer = wantsStream && lock.state === 'mine';
+  const blocked = wantsStream && (lock.state === 'other' || lock.state === 'free');
+  const takeOver = async () => {
+    if (lock.state === 'other' && !window.confirm('Make this the streaming computer? The other computer\'s camera, microphone and slides come off the studio, and this computer\'s are used instead.')) return;
+    try {
+      if (!(await lock.takeOver())) setNotice('The other computer is live, recording or about to go live, so it keeps the stream. Stop there first.');
+    } catch (error) {
+      console.error('Take over failed:', error);
+      setNotice('Could not take over. Check your connection and try again.');
+    }
+  };
 
   // Automatic setup (YouTube, Facebook): whether each is switched on (functions .env) and connected
   const [autoInfo, setAutoInfo] = useState(null);
@@ -823,6 +592,7 @@ const LiveStudio = () => {
   // Local recording (streaming computer only): { name, startedAt, bytes } while recording
   const recorderRef = useRef(null);
   const [recording, setRecording] = useState(null);
+  lockBusyRef.current = sendingHere || !!recording || (streamer && phase === 'starting');
   const [savedNote, setSavedNote] = useState('');
   const [now, setNow] = useState(Date.now());
 
@@ -839,7 +609,7 @@ const LiveStudio = () => {
   // Live preview for co-hosts, straight from the streaming computer (the pictures above are the fallback)
   const feedTracks = useMemo(() => (mixer ? { video: mixer.videoTrack, audio: mixer.audioTrack } : null), [mixer]);
   const cohostsWatching = useCohostFeedSender(streamer && !!mixer, feedTracks);
-  const feedStream = useCohostFeed(!streamer, uid);
+  const feedStream = useCohostFeed(!streamer && lock.state !== 'checking', uid);
   const feedVideoRef = useRef(null);
   // Floating preview (Picture-in-Picture): stays on top of the slides without taking the keyboard,
   // so the presenter's clicker keeps working while Live Studio is in the background
@@ -878,11 +648,23 @@ const LiveStudio = () => {
   const threeAvailable = sharingHere && phoneHere && webcamHere;
   const pictures = camIsPhone ? 'screen-phone' : secondIsPhone ? 'phone-webcam' : 'screen-webcam';
   const boxName = secondIsPhone ? 'phone' : 'screen';
+  // The camera switcher: what's on air, and filling the picture with the main camera or a phone
+  const shown = camerasShown(control, { camera: webcamHere, screen: sharingHere, phone: phoneHere }, customLayouts);
+  const cameraSwitch = {
+    phoneOnAir: shown.phone,
+    mainCamera: {
+      label: 'Main camera',
+      active: shown.main,
+      onSelect: () => updateControl({ layout: 'camera', cameraSource: 'webcam', second: 'screen' })
+    },
+    onPhoneSelect: () => updateControl({ layout: 'screen', second: 'phone', cameraSource: 'webcam' })
+  };
   const layoutLabel = (label) => labelFor(label, pictures);
 
   // Previewing a layout before it goes on the stream (Set puts it on):
   // { layout, custom, pictures, swap, trioTurn }. Shown only here, never sent to viewers.
   const [layoutPreview, setLayoutPreview] = useState(null);
+  const [moreLayouts, setMoreLayouts] = useState(false);
   const previewFor = (layoutId, prev) => ({
     layout: layoutId,
     custom: isCustomLayout(layoutId),
@@ -962,7 +744,7 @@ const LiveStudio = () => {
     const tickerId = control.ticker?.id || null;
     if (tickerStartRef.current.id !== tickerId) tickerStartRef.current = { id: tickerId, startedAt: performance.now() };
     mixer.set({
-      scene: { kind: scene.kind, text: scene.text || '', endsAt: control.sceneEndsAt || 0, textColor: scene.textColor || '', numberColor: scene.numberColor || '', numberSize: Number(countdownDrag?.size ?? scene.numberSize) || 1, numberFont: scene.numberFont || '', numberPos: countdownDrag?.pos || scene.numberPos || null },
+      scene: { kind: scene.kind, text: scene.text || '', endsAt: control.sceneEndsAt || 0, textColor: scene.textColor || '', numberColor: scene.numberColor || '', numberSize: Number(countdownDrag?.size ?? scene.numberSize) || 1, numberFont: scene.numberFont || '', numberPos: countdownDrag?.pos || scene.numberPos || null, logoOff: !!scene.logoOff },
       layout: control.layout,
       // While a layout is edited, the preview shows the edit (but not on air: viewers keep the
       // saved layout until Done)
@@ -1025,13 +807,6 @@ const LiveStudio = () => {
   const [clipState, setClipState] = useState(null); // { id, status: 'loading' | 'playing' } here
   const clipId = control.clip?.id || '';
   const clipStartedAt = control.clip?.startedAt || 0;
-
-  // What to put in control to show a scene. A Media scene also starts its video.
-  const sceneChanges = useCallback((s) => ({
-    sceneId: s.id,
-    sceneEndsAt: s.kind === 'countdown' ? Date.now() + (Number(s.minutes) || 5) * 60000 : 0,
-    ...(s.kind === 'media' && s.videoId ? { clip: { id: s.videoId, startedAt: Date.now(), sceneId: s.id } } : {})
-  }), []);
 
   // A clip ended (or failed). If a Media scene started it and is still on screen, go on to its next scene.
   const latest = useRef({});
@@ -1157,6 +932,18 @@ const LiveStudio = () => {
   // A scene can turn the mic or camera off while it's on screen (the buttons stay as they are).
   // The camera keeps running, just hidden, so it's back at once on the next scene.
   useEffect(() => { mixer?.setMicMuted(micMuted || sceneMicOff); }, [mixer, micMuted, sceneMicOff]);
+  // The Studio Remote mutes or unmutes with control.micMute = { muted, at }. Only a tap made after this
+  // page opened counts, so an old tap saved in control can't mute the next service.
+  const remoteMuteAt = useRef(null);
+  useEffect(() => {
+    if (!streamer || !controlLoaded) return;
+    const at = control.micMute?.at || 0;
+    if (remoteMuteAt.current === null) { remoteMuteAt.current = at; return; }
+    if (at === remoteMuteAt.current) return;
+    remoteMuteAt.current = at;
+    mixer?.resumeAudio();
+    setMicMuted(!!control.micMute.muted);
+  }, [streamer, controlLoaded, control.micMute, mixer]);
   const micVolume = Math.min(20, Math.max(0.25, Number(control.micVolume) || 1));
   const changeMicVolume = useCallback((v) => updateControl({ micVolume: v }), [updateControl]);
   useEffect(() => { mixer?.setMicVolume(micVolume); }, [mixer, micVolume]);
@@ -1202,6 +989,9 @@ const LiveStudio = () => {
 
   // ----- Phone camera (streaming computer only) -----
   useEffect(() => { mixer?.setPhone(phone.stream); }, [mixer, phone.stream]);
+  // A phone that can't zoom its own camera sends the zoom it wants; the studio crops to it
+  const phoneZoom = phone.stream ? phone.phoneInfo?.zoom || 1 : 1;
+  useEffect(() => { mixer?.setPhoneZoom(phoneZoom); }, [mixer, phoneZoom]);
   // When a phone connects, show it: in the screen's box, or (while a screen is shared) in the
   // webcam's box, so the screen stays
   const phoneWasLive = useRef(false);
@@ -1247,9 +1037,11 @@ const LiveStudio = () => {
         phone: phoneLive,
         cameraOn: cameraOn && !sceneCameraOff,
         micMuted: micMuted || sceneMicOff,
+        sceneMicOff,
         micPeak: Math.round(peakNow * 100) / 100,
         live: !!outRef.current,
         helper: helper ? { ok: !!helper.ok, outputs: helper.outputs || [] } : null,
+        // An automatic start in progress, so the Studio Remote can show it and cancel it
         updatedBy: uid
       });
     };
@@ -1654,7 +1446,9 @@ const LiveStudio = () => {
   const previewAvailable = { camera: webcamHere, screen: sharingHere, phone: phoneHere };
   // Set needs the screen and phone the layout shows (the camera may be off: its box is left empty)
   const previewMissing = !previewOpen || layoutPreview.custom ? []
-    : [...new Set(previewBoxes.map((b) => b.source))].filter((src) => src !== 'camera' && !previewAvailable[src]);
+    : [...new Set(previewBoxes.map((b) => b.source))].filter((src) => src !== 'camera' && !previewAvailable[src]
+      // A phone-large layout's small screen is left out when no screen is shared
+      && !(src === 'screen' && LAYOUTS.find((l) => l.id === layoutPreview.layout)?.sources));
   const previewName = !previewOpen ? '' : layoutPreview.custom ? previewCustom?.name || 'Custom layout'
     : labelFor((LAYOUTS.find((l) => l.id === layoutPreview.layout) || LAYOUTS[0]).label, layoutPreview.pictures);
   // The countdown numbers can be dragged and resized on the preview (each countdown scene keeps its own)
@@ -1717,6 +1511,12 @@ const LiveStudio = () => {
     updateControl({ layout: layout.id });
     setEditing(null);
   };
+  // A saved layout that's only being previewed (the one on air is deleted from its editor)
+  const deleteSaved = (l) => {
+    if (!window.confirm(`Delete the layout "${l.name}"?`)) return;
+    setLayoutPreview(null);
+    saveList('layouts', customLayouts.filter((x) => x.id !== l.id)).catch((e) => console.error(e));
+  };
   const deleteLayout = () => {
     const d = editing.draft;
     if (!window.confirm(`Delete the layout "${d.name}"?`)) return;
@@ -1728,6 +1528,7 @@ const LiveStudio = () => {
     const rect = e.currentTarget.getBoundingClientRect();
     return mixer?.slotAt(((e.clientX - rect.left) / rect.width) * WIDTH, ((e.clientY - rect.top) / rect.height) * HEIGHT) || null;
   };
+  const shownRole = blocked ? 'cohost' : role;
   const helperMissing = streamer && helper === null;
   const helperOld = streamer && helper && olderThan(helper.version, HELPER_VERSION);
   const liveElsewhere = phase === 'live' && !sendingHere;
@@ -1744,9 +1545,9 @@ const LiveStudio = () => {
 
         <div className="flex items-center rounded-full bg-white/5 p-1 text-sm" role="group" aria-label="This computer is">
           {[['stream', 'Streaming computer'], ['cohost', 'Co-host']].map(([id, label]) => (
-            <button key={id} onClick={() => setRole(id)} disabled={sendingHere && id !== role} aria-pressed={role === id}
+            <button key={id} onClick={() => (id === 'stream' && blocked ? takeOver() : setRole(id))} disabled={sendingHere && id !== role} aria-pressed={shownRole === id}
               title={id === 'cohost' ? 'Control scenes and captions from this computer while another one streams' : 'This computer has the camera and sends the stream'}
-              className={`px-3 py-1.5 rounded-full font-medium transition disabled:opacity-40 ${role === id ? 'bg-white text-[#18181b]' : 'text-white/70 hover:text-white'}`}>
+              className={`px-3 py-1.5 rounded-full font-medium transition disabled:opacity-40 ${shownRole === id ? 'bg-white text-[#18181b]' : 'text-white/70 hover:text-white'}`}>
               {label}
             </button>
           ))}
@@ -1802,7 +1603,7 @@ const LiveStudio = () => {
         </div>
       </header>
 
-      {(helperMissing || helperOld || helper?.warning || liveElsewhere || notice || savedNote || !streamer) && (
+      {(helperMissing || helperOld || helper?.warning || liveElsewhere || notice || savedNote || !wantsStream || blocked) && (
         <div className="px-3 sm:px-5 pt-3 space-y-2">
           {helperMissing && (
             <div className="p-3 rounded-lg bg-church-gold/15 border border-church-gold/40 text-sm flex flex-wrap items-center justify-between gap-3">
@@ -1812,14 +1613,26 @@ const LiveStudio = () => {
           )}
           {helperOld && !sendingHere && (
             <div className="p-3 rounded-lg bg-church-gold/15 border border-church-gold/40 text-sm flex flex-wrap items-center justify-between gap-3">
-              <span>A newer stream helper is available (it fixes Facebook and keeps one slow channel from stopping the others). Run the setup line again to update it.</span>
+              <span>A newer stream helper is available. Run the setup line again to update it.</span>
               <button onClick={() => setShowHelperSetup(true)} className="px-3 py-1.5 rounded-lg bg-church-gold text-[#18181b] font-semibold">Update</button>
             </div>
           )}
           {streamer && helper?.warning && sendingHere && (
             <div className="p-3 rounded-lg bg-church-gold/15 border border-church-gold/40 text-sm">{helper.warning}</div>
           )}
-          {!streamer && (
+          {blocked && (
+            <div className="p-3 rounded-lg bg-church-gold/15 border border-church-gold/40 text-sm flex flex-wrap items-center justify-between gap-3">
+              <span>
+                {lock.state === 'other'
+                  ? <><strong>Another computer is the streaming computer{lock.otherBusy ? ', and it\'s live, recording or about to go live' : ''}.</strong> You&apos;re a co-host here.</>
+                  : <><strong>No streaming computer is open right now.</strong> You&apos;re a co-host here until you choose this one.</>}
+              </span>
+              {!(lock.state === 'other' && lock.otherBusy) && (
+                <button onClick={takeOver} className="px-3 py-1.5 rounded-lg bg-church-gold text-[#18181b] font-semibold">{lock.state === 'other' ? 'Take over' : 'Use this computer'}</button>
+              )}
+            </div>
+          )}
+          {(!wantsStream || blocked) && (
             <div className="p-3 rounded-lg bg-church-blue/15 border border-church-blue/40 text-sm">
               <strong>Co-host:</strong> scenes, layouts, graphics, captions and QR codes you choose here show on the stream right away.
               The camera, microphone, screen sharing, music and GO LIVE are on the streaming computer.
@@ -2074,8 +1887,9 @@ const LiveStudio = () => {
             ) : scene.kind === 'live' ? (
               <>
               <div className="mt-4 flex flex-wrap justify-center gap-2" role="group" aria-label="Layout">
-                {LAYOUTS.map((l) => {
-                  const ready = !l.needsScreen || (l.needsThree ? threeAvailable : screenAvailable);
+                {/* The basic ones, plus any other that's on air or being previewed; the rest under More */}
+                {LAYOUTS.filter((l) => moreLayouts || BASIC_LAYOUTS[l.id] || (!activeCustom && onAirLayout === l.id) || (!layoutPreview?.custom && layoutPreview?.layout === l.id)).map((l) => {
+                  const ready = (!l.needsPhone || phoneHere) && (!l.needsScreen || (l.needsThree ? threeAvailable : screenAvailable));
                   const current = !activeCustom && onAirLayout === l.id;
                   const previewed = !layoutPreview?.custom && layoutPreview?.layout === l.id;
                   const label = labelFor(l.label, iconOpts.pictures);
@@ -2104,6 +1918,12 @@ const LiveStudio = () => {
                     </button>
                   );
                 })}
+                <button onClick={() => setMoreLayouts((v) => !v)} aria-expanded={moreLayouts}
+                  className="px-3 rounded-lg bg-white/5 hover:bg-white/10 transition text-sm font-medium min-h-[40px]">{moreLayouts ? 'Fewer' : 'More layouts'}</button>
+                {previewCustom && previewCustom.id !== control.layout && (
+                  <button onClick={() => deleteSaved(previewCustom)} title={`Delete "${previewCustom.name}"`}
+                    className="px-3 rounded-lg bg-white/5 hover:bg-red-500/10 text-red-300 transition text-sm font-medium">Delete</button>
+                )}
                 {activeCustom && !layoutPreview && (
                   <button onClick={() => editLayout(activeCustom)} title={`Edit "${activeCustom.name}"`}
                     className="px-3 rounded-lg bg-white/5 hover:bg-white/10 transition text-sm font-medium flex items-center gap-1.5">
@@ -2246,6 +2066,16 @@ const LiveStudio = () => {
                 </p>
               )
             )}
+            {/* Main camera + connected phone cameras: quick instant switch */}
+            {scene.kind === 'live' && control.phoneToken && (
+              <div className="mt-3 flex justify-center">
+                <PhoneCameraSwitcher
+                  compact
+                  token={control.phoneToken}
+                  {...cameraSwitch}
+                />
+              </div>
+            )}
             {!streamer && (
               <div className="mt-4 flex justify-center">
                 <button onClick={() => setShowPhone(true)}
@@ -2348,6 +2178,7 @@ const LiveStudio = () => {
             // On a co-host computer, the streaming computer's preview says whether the phone is on
             status: monitorFresh && monitor.phone ? 'connected' : 'waiting', phoneInfo: null
           }}
+          cameraSwitch={cameraSwitch}
           onClose={() => setShowPhone(false)} />
       )}
       {showStyle && (

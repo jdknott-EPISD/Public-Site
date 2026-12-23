@@ -1,0 +1,313 @@
+<!doctype html>
+<!-- The church TV: loops the pictures and videos from the members area (Manage Announcements), full screen.
+     Made to run all day on the mini PC. It checks for changes every minute and keeps its own copy
+     of the list and the pictures, so it still works, even after a restart, with no internet. -->
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Announcements | Your Church Name</title>
+  <link rel="icon" href="/images/logo.png">
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1d44; cursor: none; }
+    /* A clear sheet over the pictures, so Edge doesn't put its image search button on them */
+    body::after { content: ""; position: fixed; inset: 0; z-index: 9; }
+    .slide { position: fixed; inset: 0; opacity: 0; pointer-events: none; transition: opacity 1.2s ease; }
+    .slide.on { opacity: 1; }
+    .slide img, .slide video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+    /* A blurred copy fills the edges when the picture isn't the TV's shape */
+    .slide img.back { object-fit: cover; filter: blur(40px) brightness(.55); transform: scale(1.15); }
+    #welcome { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4vh;
+      color: #fffdf8; text-align: center; font: 4.5vw/1.25 "Libre Caslon Text", Georgia, serif; }
+    #welcome img { height: 38vh; }
+    #welcome[hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <div id="welcome"><img src="/images/logo.png" alt=""><div>Your Church Name</div></div>
+  <script>
+    (function () {
+      var FIREBASE_PROJECT_ID = 'your-firebase-project-id'; // EDIT: your Firebase project id
+      var LOCAL = location.hostname === 'localhost'; // local emulators
+      var LIST_URL = (LOCAL ? 'http://localhost:8080' : 'https://firestore.googleapis.com') +
+        '/v1/projects/' + FIREBASE_PROJECT_ID + '/databases/(default)/documents/announcements/screen';
+      // Storage won't let the page save a video, so it comes through a Cloud Function
+      var VIDEO_URL = (LOCAL ? 'http://localhost:5001/' + FIREBASE_PROJECT_ID + '/us-central1' : 'https://us-central1-' + FIREBASE_PROJECT_ID + '.cloudfunctions.net') +
+        '/announcementVideo?id=';
+      var CHECK_EVERY = LOCAL ? 3000 : 60000;
+      var CACHE = 'tv-pictures';
+      var SAVED = 'tv-list';
+
+      var list = { slides: [], seconds: 10 };
+      var ready = {};         // slide id -> true once a copy is saved on this PC
+      var broken = {};        // videos this PC can't play: skipped until the nightly reload
+      var gettingVideos = false;
+      var currentId = null;
+      var currentEl = null;
+      var timer = null;
+      var busy = false;       // a picture is being opened
+
+      try { list = JSON.parse(localStorage.getItem(SAVED)) || list; } catch (e) { /* first run */ }
+
+      function today() {
+        var d = new Date();
+        return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+      }
+
+      // Same rule as the members page: the first and last days are both included
+      function showing() {
+        var t = today();
+        return list.slides.filter(function (s) {
+          return !s.hidden && (!s.start || s.start <= t) && (!s.end || s.end >= t) && ready[s.id] && !broken[s.id];
+        });
+      }
+
+      // Firestore's typed JSON -> plain values
+      function plain(v) {
+        if ('mapValue' in v) {
+          var out = {}, f = v.mapValue.fields || {};
+          Object.keys(f).forEach(function (k) { out[k] = plain(f[k]); });
+          return out;
+        }
+        if ('arrayValue' in v) return (v.arrayValue.values || []).map(plain);
+        if ('integerValue' in v) return Number(v.integerValue);
+        if ('doubleValue' in v) return Number(v.doubleValue);
+        return Object.values(v)[0];
+      }
+
+      function getWithLimit(url, options) {
+        var stop = new AbortController();
+        var t = setTimeout(function () { stop.abort(); }, 30000);
+        return fetch(url, Object.assign({ signal: stop.signal }, options)).finally(function () { clearTimeout(t); });
+      }
+
+      async function readList() {
+        var res = await getWithLimit(LIST_URL, { cache: 'no-store' });
+        if (res.status === 404) return { slides: [], seconds: 10 }; // nothing has ever been added
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        var data = plain({ mapValue: { fields: (await res.json()).fields } });
+        return { slides: data.slides || [], seconds: data.seconds || 10 };
+      }
+
+      async function loadPictures(online) {
+        var store = await caches.open(CACHE);
+        for (var s of list.slides) {
+          if (ready[s.id]) continue;
+          if (s.type === 'video') {
+            if (await store.match(s.url)) ready[s.id] = true;
+            continue;
+          }
+          try {
+            // no-cors: the picture storage doesn't let a page read the file, only save and show it.
+            // A failed download can't be seen here; next() finds out when the picture won't open.
+            var saved = await store.match(s.url);
+            if (!saved && online) {
+              saved = await getWithLimit(s.url, { mode: 'no-cors' });
+              await store.put(s.url, saved);
+            }
+            if (saved) ready[s.id] = true;
+          } catch (e) { console.warn('Picture not ready, will try again:', s.title, e); }
+        }
+        if (!online) return;
+        // Forget deleted pictures
+        var keepIds = list.slides.map(function (s) { return s.id; });
+        var keepUrls = list.slides.map(function (s) { return s.url; });
+        Object.keys(ready).forEach(function (id) {
+          if (!keepIds.includes(id)) delete ready[id];
+        });
+        for (var req of await store.keys()) if (!keepUrls.includes(req.url)) await store.delete(req);
+      }
+
+      // Videos are big, so they download on their own while everything else carries on
+      async function loadVideos() {
+        if (gettingVideos) return;
+        gettingVideos = true;
+        try {
+          var store = await caches.open(CACHE);
+          for (var s of list.slides.filter(function (s) { return s.type === 'video' && !ready[s.id]; })) {
+            var stop = new AbortController();
+            var limit = setTimeout(function () { stop.abort(); }, 30 * 60000);
+            try {
+              var res = await fetch(VIDEO_URL + s.id, { signal: stop.signal, cache: 'no-store' });
+              if (!res.ok) throw new Error('HTTP ' + res.status);
+              var file = await res.blob();
+              if (file.size !== s.size) throw new Error('Only part of the video arrived');
+              if (!list.slides.some(function (now) { return now.id === s.id; })) continue; // deleted meanwhile
+              await store.put(s.url, new Response(file, { headers: { 'Content-Type': 'video/mp4' } }));
+              ready[s.id] = true;
+              refresh();
+            } catch (e) { console.warn('Video not ready, will try again:', s.title, e); }
+            finally { clearTimeout(limit); }
+          }
+        } finally { gettingVideos = false; }
+      }
+
+      async function check() {
+        try {
+          var fresh = await readList();
+          list = fresh;
+          localStorage.setItem(SAVED, JSON.stringify(list));
+          await loadPictures(true);
+          loadVideos();
+        } catch (e) { console.warn('Offline, showing the saved announcements:', e); }
+        refresh();
+        setTimeout(check, CHECK_EVERY);
+      }
+
+      // Start, or move on, if what's on screen no longer belongs there
+      function refresh() {
+        var ids = showing().map(function (s) { return s.id; });
+        var now = list.slides.find(function (s) { return s.id === currentId; });
+        var video = currentEl && currentEl.querySelector('video');
+        if (now && video && !now.sound) video.muted = true; // sound was just turned off
+        if (!busy && (currentId === null ? ids.length : !ids.includes(currentId))) next();
+      }
+
+      async function next() {
+        if (busy) return;
+        busy = true;
+        clearTimeout(timer);
+        try {
+          var slides = showing();
+          if (!slides.length) {
+            if (currentEl) fadeOut(currentEl);
+            currentEl = null; currentId = null;
+            document.getElementById('welcome').hidden = false;
+            return;
+          }
+          var at = slides.findIndex(function (s) { return s.id === currentId; });
+          if (at < 0) { // the current one was removed: carry on from the same place in the list
+            var was = list.slides.findIndex(function (s) { return s.id === currentId; });
+            var after = slides.findIndex(function (s) { return list.slides.indexOf(s) > was; });
+            at = (was < 0 || after < 0 ? 0 : after) - 1;
+          }
+          var slide = slides[(at + 1) % slides.length];
+          if (slide.id !== currentId) {
+            var el = document.createElement('div');
+            el.className = 'slide';
+            if (slide.type === 'video') {
+              if (!await openVideo(slide, el)) { timer = setTimeout(next, 100); return; }
+              show(el, slide);
+              return; // it moves on by itself when it ends
+            }
+            var back = new Image(), front = new Image();
+            back.className = 'back';
+            back.src = front.src = slide.url;
+            el.append(back, front);
+            try { await front.decode(); } catch (e) {
+              console.warn('Picture could not be opened:', slide.title, e);
+              delete ready[slide.id]; // skipped, and downloaded again at the next check
+              if (navigator.onLine) await (await caches.open(CACHE)).delete(slide.url);
+              timer = setTimeout(next, 100);
+              return;
+            }
+            show(el, slide);
+          } else if (slide.type === 'video') { // the only announcement: play it again
+            var again = currentEl.querySelector('video');
+            again.currentTime = 0;
+            again.muted = !slide.sound;
+            play(again);
+            return;
+          }
+          timer = setTimeout(next, Math.max(3, list.seconds) * 1000);
+        } finally { busy = false; }
+      }
+
+      function show(el, slide) {
+        document.body.append(el);
+        el.offsetWidth; // start the fade from invisible
+        el.classList.add('on');
+        var old = currentEl;
+        currentEl = el; currentId = slide.id;
+        if (old) setTimeout(function () { remove(old); }, 1500);
+        setTimeout(function () { if (currentEl) document.getElementById('welcome').hidden = true; }, 1500);
+        var video = el.querySelector('video');
+        if (video) play(video);
+      }
+
+      // Gets a saved video ready to play. False if this PC can't play it.
+      async function openVideo(slide, el) {
+        var video = document.createElement('video');
+        try {
+          var saved = await (await caches.open(CACHE)).match(slide.url);
+          if (!saved) { delete ready[slide.id]; return false; }
+          video.playsInline = true;
+          video.muted = !slide.sound;
+          video.src = URL.createObjectURL(await saved.blob());
+          await new Promise(function (done, fail) {
+            video.oncanplay = done;
+            video.onerror = function () { fail(video.error); };
+            setTimeout(function () { fail(new Error('Took too long to open')); }, 20000);
+          });
+          if (!video.videoWidth) throw new Error('No picture in this video');
+          var move = function () { if (currentEl === el) next(); };
+          video.onended = move;
+          video.onerror = function () { broken[slide.id] = true; move(); };
+          // If it freezes, move on: nothing has moved for 15 seconds
+          var last = -1;
+          el.watch = setInterval(function () {
+            if (currentEl === el && video.currentTime === last) move();
+            last = video.currentTime;
+          }, 15000);
+          el.append(video);
+          return true;
+        } catch (e) {
+          console.warn('Video could not be opened:', slide.title, e);
+          broken[slide.id] = true;
+          URL.revokeObjectURL(video.src);
+          return false;
+        }
+      }
+
+      function play(video) {
+        video.play().catch(function () {
+          video.muted = true; // the browser is blocking sound: play it without
+          video.play().catch(console.warn);
+        });
+      }
+
+      function remove(el) {
+        var video = el.querySelector('video');
+        clearInterval(el.watch);
+        if (video) {
+          video.onended = video.onerror = null;
+          video.pause();
+          URL.revokeObjectURL(video.src);
+          video.removeAttribute('src');
+          video.load(); // gives the memory back
+        }
+        el.remove();
+      }
+
+      function fadeOut(el) {
+        el.classList.remove('on');
+        setTimeout(function () { remove(el); }, 1500);
+      }
+
+      // Click anywhere to go full screen (Esc to leave). The mini PC's shortcut opens it that way already.
+      document.addEventListener('click', function () {
+        if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(console.warn);
+      });
+
+      // Keep the screen on (the browser drops this whenever the page is covered)
+      function stayAwake() {
+        if (navigator.wakeLock && document.visibilityState === 'visible') navigator.wakeLock.request('screen').catch(function () {});
+      }
+      document.addEventListener('visibilitychange', stayAwake);
+      stayAwake();
+
+      // Lets the page itself open with no internet
+      if ('serviceWorker' in navigator) navigator.serviceWorker.register('/tv-sw.js', { scope: '/tv' }).catch(console.warn);
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+
+      // Start fresh every night at 3, which also picks up any update to this page
+      var night = new Date();
+      night.setHours(27, 0, 0, 0);
+      setTimeout(function () { location.reload(); }, night - Date.now());
+
+      loadPictures(false).catch(console.warn).then(function () { refresh(); check(); });
+    })();
+  </script>
+</body>
+</html>

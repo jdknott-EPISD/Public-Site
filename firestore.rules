@@ -16,6 +16,7 @@ rules_version = '2';
 //   publicMembers/{uid}              the name shown on public pages
 //   invites/{token}                  pending invitations; the random token is the secret
 //   events/{id}                      calendar events shown on the home page
+//   announcements/screen             the pictures looping on the church TV, in order (public)
 //   newsletterTranslations/{key}     Spanish translations, written only by Cloud Functions
 //   liveStreamDestinations/{id}      where Live Studio streams to (YouTube, Facebook, ...)
 //   liveStreamKeys/{id}              each destination's stream key: write-only, read by Cloud Functions
@@ -24,6 +25,7 @@ rules_version = '2';
 //   privateYoutube/...               YouTube sign-in (refresh token): Cloud Functions only, closed to browsers
 //   publicLive/status                "we're live" flag the home page reads (public)
 //   liveStudio/control, /monitor     what's on screen now (shared with co-hosts), and a preview picture
+//   liveStudio/streamer              which computer is the streaming computer
 //   liveChat/{id}                    live chat messages from YouTube and Facebook (written by functions)
 //   liveStudioAssets/{id}            uploaded logos, overlays, backgrounds (as data: URLs), video clips (file in Storage)
 service cloud.firestore {
@@ -184,6 +186,21 @@ service cloud.firestore {
       allow delete: if isMember();
     }
 
+    // ---------- Church TV ----------
+    // The pictures on the church TV (public/tv.html): one list, announcements/screen
+    match /announcements/{docId} {
+      allow read: if docId == 'screen';
+      allow create, update: if isMember()
+                            && docId == 'screen'
+                            && request.resource.data.keys().hasOnly(['slides', 'seconds', 'updatedAt', 'updatedBy'])
+                            && request.resource.data.slides is list
+                            && request.resource.data.slides.size() <= 60
+                            && request.resource.data.seconds is int
+                            && request.resource.data.seconds >= 3
+                            && request.resource.data.seconds <= 300
+                            && request.resource.data.updatedBy == request.auth.uid;
+    }
+
     // ---------- Cached translations ----------
     match /newsletterTranslations/{translationId} {
       allow read: if true;
@@ -246,9 +263,16 @@ service cloud.firestore {
                        && request.resource.data.get('qrCodes', []).size() <= 30
                        && request.resource.data.get('layouts', []).size() <= 20)
                      || (docId == 'control'
-                       && request.resource.data.keys().hasOnly(['sceneId', 'sceneEndsAt', 'layout', 'second', 'cameraSource', 'trioTurn', 'swap', 'clip', 'tickerSpeed', 'chatShown', 'cameraRadius', 'screenRadius', 'cameraShape', 'placement', 'logo', 'overlay', 'background', 'lowerThird', 'ticker', 'qr', 'micVolume', 'phoneToken', 'updatedAt', 'updatedBy']))
+                       && request.resource.data.keys().hasOnly(['sceneId', 'sceneEndsAt', 'layout', 'second', 'cameraSource', 'trioTurn', 'swap', 'clip', 'tickerSpeed', 'chatShown', 'cameraRadius', 'screenRadius', 'cameraShape', 'placement', 'logo', 'overlay', 'background', 'lowerThird', 'ticker', 'qr', 'micVolume', 'micMute', 'phoneToken', 'updatedAt', 'updatedBy']))
+                     // Which studio is the streaming computer (app/src/utils/streamerLock.js)
+                     || (docId == 'streamer'
+                       && request.resource.data.keys().hasOnly(['id', 'browser', 'busy', 'at', 'updatedBy'])
+                       && request.resource.data.id is string && request.resource.data.id.size() <= 40
+                       && request.resource.data.browser is string && request.resource.data.browser.size() <= 40
+                       && request.resource.data.busy is bool
+                       && request.resource.data.at == request.time)
                      || (docId == 'monitor'
-                       && request.resource.data.keys().hasOnly(['image', 'sharing', 'phone', 'cameraOn', 'micMuted', 'micPeak', 'helper', 'live', 'updatedAt', 'updatedBy'])
+                       && request.resource.data.keys().hasOnly(['image', 'sharing', 'phone', 'cameraOn', 'micMuted', 'sceneMicOff', 'micPeak', 'helper', 'live', 'updatedAt', 'updatedBy'])
                        && request.resource.data.image is string
                        && request.resource.data.image.size() < 300000)
                    );
@@ -319,19 +343,33 @@ service cloud.firestore {
                     && request.resource.data.keys().hasOnly(['uid', 'createdAt']);
       allow update: if (isMember()
                         && request.resource.data.uid == resource.data.uid
-                        && request.resource.data.keys().hasOnly(['uid', 'createdAt', 'offer', 'answer', 'phone', 'kick'])
+                        && request.resource.data.keys().hasOnly(['uid', 'createdAt', 'offer', 'offers', 'answer', 'answers', 'phone', 'kick', 'devices', 'active'])
                         && (!('answer' in request.resource.data) || (request.resource.data.answer is map
                             && request.resource.data.answer.keys().hasOnly(['id', 'sdp'])
                             && request.resource.data.answer.sdp is string
-                            && request.resource.data.answer.sdp.size() < 30000)))
-                    || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['offer', 'phone'])
-                        && request.resource.data.offer is map
-                        && request.resource.data.offer.keys().hasOnly(['id', 'sdp', 'at'])
-                        && request.resource.data.offer.id is string && request.resource.data.offer.id.size() <= 40
-                        && request.resource.data.offer.sdp is string && request.resource.data.offer.sdp.size() < 30000
-                        && request.resource.data.offer.at is number
+                            && request.resource.data.answer.sdp.size() < 30000))
+                        && (!('answers' in request.resource.data) || (request.resource.data.answers is map
+                            && request.resource.data.answers.size() <= 10)))
+                    // The phone (no sign-in; the token is the key): its offer, what it sends, its heartbeat
+                    // in devices, and active when it puts itself on air (PhoneCameraSwitcher.jsx)
+                    || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['offer', 'offers', 'answers', 'phone', 'devices', 'active'])
+                        && (!('offer' in request.resource.data) || (request.resource.data.offer is map
+                            && request.resource.data.offer.keys().hasOnly(['id', 'sdp', 'at'])
+                            && request.resource.data.offer.id is string && request.resource.data.offer.id.size() <= 40
+                            && request.resource.data.offer.sdp is string && request.resource.data.offer.sdp.size() < 30000
+                            && request.resource.data.offer.at is number))
+                        && (!('offers' in request.resource.data) || (request.resource.data.offers is map
+                            && request.resource.data.offers.size() <= 10))
+                        && (!('answers' in request.resource.data) || (request.resource.data.answers is map
+                            && request.resource.data.answers.size() <= 10))
+                        && (!('devices' in request.resource.data) || (request.resource.data.devices is map
+                            && request.resource.data.devices.size() <= 10))
+                        && (!('active' in request.resource.data) || (request.resource.data.active is string
+                            && request.resource.data.active.size() <= 40))
                         && (!('phone' in request.resource.data) || (request.resource.data.phone is map
-                            && request.resource.data.phone.keys().hasOnly(['facing', 'mic', 'at']))));
+                            && request.resource.data.phone.keys().hasOnly(['facing', 'mic', 'zoom', 'at'])
+                            && (!('zoom' in request.resource.data.phone) || (request.resource.data.phone.zoom is number
+                                && request.resource.data.phone.zoom >= 1 && request.resource.data.phone.zoom <= 5)))));
       allow delete: if isMember();
     }
 

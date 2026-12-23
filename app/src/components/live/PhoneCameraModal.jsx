@@ -1,6 +1,7 @@
 // Live Studio's Phone camera window: a QR code and link to open on a phone, and the connection status.
 import { useEffect, useState } from 'react';
 import { Modal, qrDataUrl } from './StudioPanels';
+import { PhoneCameraSwitcher } from './PhoneCameraSwitcher';
 
 const STATUS = {
   off: ['bg-white/40', 'Making the link…'],
@@ -9,7 +10,7 @@ const STATUS = {
   connected: ['bg-green-400', 'Phone connected']
 };
 
-const PhoneCameraModal = ({ phone, onClose }) => {
+const PhoneCameraModal = ({ phone, cameraSwitch, onClose }) => {
   const [qr, setQr] = useState('');
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -66,6 +67,8 @@ const PhoneCameraModal = ({ phone, onClose }) => {
       <p className="flex items-center gap-2 text-sm">
         <span className={`w-2.5 h-2.5 rounded-full ${dot}`} /> {label}{info}
       </p>
+      <PhoneCameraSwitcher token={phone.token} dark {...cameraSwitch} />
+      <p className="text-xs text-white/50">More than one phone can open the link. Starting a phone puts it on air; the others wait on standby with their camera on, ready to switch.</p>
       <p className="text-xs text-white/50">
         Keep the phone on that page with the screen on. The streaming computer needs the studio open for the phone to connect. Anyone with this link can send a picture to your studio, so only share it with people you trust.
         If the phone won&apos;t connect, try putting the phone and this computer on the same Wi-Fi network.

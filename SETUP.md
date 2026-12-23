@@ -75,6 +75,7 @@ Open the folder in a text editor (Visual Studio Code is free and works well). Ev
 | `functions/src/siteConfig.ts` | `SITE_URL`, `FIREBASE_PROJECT_ID`, `CHURCH_NAME`, and `TIME_ZONE` (for example `America/New_York`, `America/Chicago`, `America/Denver`, `America/Los_Angeles`). Check `ALLOWED_ORIGINS` if your site doesn't use "www.". |
 | `.firebaserc` | Replace `your-firebase-project-id` with your project id. |
 | `public/index.html` | The public page: church name, service times, address, phone, map, links to YouTube/Facebook/giving, and all text. Every sentence is written twice, English and Spanish: `<span class="en">…</span><span class="es">…</span>`. Change both. |
+| `public/tv.html` | The church TV page: `FIREBASE_PROJECT_ID` near the top of the script, and `Your Church Name` (in the title and on the welcome screen). |
 | `public/privacy.html` | Church name, contact email and address, and read through the policy text. YouTube and Facebook require a privacy policy page. |
 | `public/images/` | Replace `logo.png` (your logo) and `hero-church.jpg` (the big photo at the top of the home page) with your own, keeping the same file names. |
 
@@ -93,7 +94,7 @@ The site can email owners when someone fills in a newsletter form or RSVPs, and 
    GMAIL_APP_PASSWORD=xxxx xxxx xxxx xxxx
    ```
 
-`functions/.env` is never uploaded to GitHub (it's listed in `.gitignore`). See step 10 about keeping a copy.
+`functions/.env` is never uploaded to GitHub (it's listed in `.gitignore`). See step 11 about keeping a copy.
 
 ## 6. First deploy
 
@@ -185,14 +186,33 @@ With Facebook connected, GO LIVE creates the Page's live video itself, instead o
 
 If you'd rather not connect YouTube or Facebook (or for Twitch and other services), add a channel with a **stream key** under **Channels → Add channel**. Find the key in YouTube Studio → Go live → Stream, or Facebook Live Producer → Streaming software. Keys are write-only: once saved, nobody can read them back in the dashboard. With a Facebook stream key, someone has to click **Go live** in Live Producer each time; with a YouTube key, make sure a broadcast is scheduled or set to auto-start.
 
-## 10. Keep `functions/.env` safe
+### 9e. Studio Remote (run the stream from a phone)
+
+There's nothing to install. While Live Studio is open on the streaming computer:
+
+1. On the phone, open `https://example.org/admin/remote` and sign in with a member account (or choose **Studio Remote** in the dashboard).
+2. To keep it handy, add it to the home screen: on an iPhone, **Share → Add to Home Screen** in Safari; on Android, **⋮ → Add to Home screen** in Chrome.
+3. Tap a scene, layout or graphic to put it on the stream. **Edit scenes** and **Delete graphics** change the lists; **More** has sound, video clips, phone cameras, chat and stream health.
+
+Any member can use it. Starting and ending the stream stay in Live Studio.
+
+## 10. Church TV announcements
+
+Pictures and videos that loop on a TV in the building, from any small computer connected to it.
+
+1. In the dashboard, open **Manage Announcements** and add pictures (wide ones, 1920 × 1080, fit best) or videos (MP4, up to 200 MB). Drag them into order; set a first or last day if you like.
+2. On the TV's computer, follow **Set up the TV computer** at the bottom of that page (written for Windows with Microsoft Edge). On any other computer, open `https://example.org/tv` and click the page to make it full screen.
+
+Changes show up in about a minute. The computer keeps its own copy, so the TV carries on without internet. Anyone who knows the address can open `/tv`, so only add what you'd show publicly.
+
+## 11. Keep `functions/.env` safe
 
 `functions/.env` holds your email password and the YouTube and Facebook app secrets. It's deliberately **not** uploaded to GitHub, so:
 
 - **Keep a backup copy** somewhere private (a password manager is ideal).
 - Anyone deploying the functions from another computer needs this file in their `functions` folder; deploying without it turns those features off.
 
-## 11. Troubleshooting
+## 12. Troubleshooting
 
 - **I deployed but don't see my changes:** do a hard refresh (⌘⇧R on a Mac, Ctrl+Shift+R on Windows), or open the site in a private window.
 - **Changes to `css/styles.css` or `js/main.js` don't show for visitors:** browsers keep these files for a while. In `public/index.html`, each one is loaded with a `?v=` value (for example `styles.css?v=2026-01-01`). Change that value whenever you change the file, then deploy.

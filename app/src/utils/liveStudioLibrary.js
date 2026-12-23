@@ -6,7 +6,7 @@
 // only use same-origin pictures (see utils/liveMixer.js), and data: URLs always are. So they
 // are resized before saving to stay under Firestore's 1 MB document limit.
 import { useCallback, useEffect, useState } from 'react';
-import { collection, deleteDoc, doc, onSnapshot, setDoc } from 'firebase/firestore';
+import { collection, deleteDoc, doc, onSnapshot, runTransaction, setDoc } from 'firebase/firestore';
 import { deleteObject, ref as storageRef, uploadBytesResumable } from 'firebase/storage';
 import { auth, db, storage, CHURCH_NAME, CHURCH_NAME_ES, FUNCTIONS_BASE_URL } from '../firebase/config';
 
@@ -35,7 +35,106 @@ const MAX_DATA_URL = 950_000;
 
 const libraryRef = () => doc(db, 'liveStudio', 'library');
 
-export const useStudioLibrary = () => {
+// Read the latest list on each retry so edits from other devices survive.
+export const saveRemoteCaption = (list, original, item) =>
+  runTransaction(db, async tx => {
+    const ref = libraryRef();
+    const snapshot = await tx.get(ref);
+    const items = snapshot.data()?.[list] ?? DEFAULT_LIBRARY[list];
+    const existing = items.find(entry => entry.id === item.id);
+    if (original.id ? !existing || Object.keys({ ...original, ...existing }).some(
+      key => original[key] !== existing[key]) : !!existing) {
+      throw new Error('caption-conflict');
+    }
+    const next = existing
+      ? items.map(entry => entry.id === item.id ? { ...entry, ...item } : entry)
+      : [...items, item];
+    tx.set(ref, { [list]: next, updatedAt: new Date().toISOString() }, { merge: true });
+  });
+
+// Add a custom layout made on the Studio Remote (up to 20, as the rules allow), or save one
+// edited there (its id is already in the list)
+export const saveRemoteLayout = (layout, editing = false) =>
+  runTransaction(db, async tx => {
+    const ref = libraryRef();
+    const layouts = (await tx.get(ref)).data()?.layouts ?? [];
+    const exists = layouts.some(l => l.id === layout.id);
+    if (editing && !exists) throw new Error('layout-gone');
+    if (!exists && layouts.length >= 20) throw new Error('layout-limit');
+    const next = exists ? layouts.map(l => (l.id === layout.id ? { ...l, ...layout } : l)) : [...layouts, layout];
+    tx.set(ref, { layouts: next, updatedAt: new Date().toISOString() }, { merge: true });
+  });
+
+// Delete a custom layout, unless it's the one on screen (the stream would jump to the camera)
+export const deleteRemoteLayout = (id) =>
+  runTransaction(db, async tx => {
+    const ref = libraryRef();
+    const layouts = (await tx.get(ref)).data()?.layouts ?? [];
+    if ((await tx.get(controlRef())).data()?.layout === id) throw new Error('layout-on-screen');
+    tx.set(ref, { layouts: layouts.filter(l => l.id !== id), updatedAt: new Date().toISOString() }, { merge: true });
+  });
+
+// ---------- Scenes, changed from the Studio Remote ----------
+// Each change is a function of the latest scenes, run in a transaction, so edits from other
+// devices survive. The Studio Remote's practice studio runs the same functions on its own copy.
+// They throw an Error whose message is a code; sceneProblem() has the words for it.
+
+export const changeRemoteScenes = (change) =>
+  runTransaction(db, async tx => {
+    const library = (await tx.get(libraryRef())).data();
+    const control = (await tx.get(controlRef())).data() || {};
+    const scenes = change(library?.scenes ?? DEFAULT_LIBRARY.scenes, control);
+    tx.set(libraryRef(), { scenes, updatedAt: new Date().toISOString() }, { merge: true });
+  });
+
+const sameValue = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+// The remote needs a Live scene to go back to the camera
+const keepLive = (before, after) => {
+  if (before.some((s) => s.kind === 'live') && !after.some((s) => s.kind === 'live')) throw new Error('last-live');
+  return after;
+};
+
+// Add a scene, or save an edited one (original: how it was when the form opened)
+export const putScene = (original, item) => (scenes) => {
+  const existing = scenes.find((s) => s.id === item.id);
+  if (!original.id) {
+    if (scenes.length >= 30) throw new Error('scene-limit');
+    return [...scenes, item];
+  }
+  if (!existing) throw new Error('scene-gone');
+  if (Object.keys({ ...original, ...existing }).some((k) => !sameValue(original[k], existing[k]))) throw new Error('scene-conflict');
+  return keepLive(scenes, scenes.map((s) => (s.id === item.id ? { ...s, ...item } : s)));
+};
+
+export const dropScene = (id) => (scenes, control) => {
+  if (control.sceneId === id) throw new Error('scene-on-screen');
+  return keepLive(scenes, scenes.filter((s) => s.id !== id));
+};
+
+// Put a scene where another one is in the list
+export const moveScene = (id, overId) => (scenes) => {
+  const from = scenes.findIndex((s) => s.id === id);
+  const to = scenes.findIndex((s) => s.id === overId);
+  if (from < 0 || to < 0) throw new Error('scene-gone');
+  const next = scenes.filter((s) => s.id !== id);
+  next.splice(to, 0, scenes[from]);
+  return next;
+};
+
+export const patchScene = (id, changes) => (scenes) => {
+  if (!scenes.some((s) => s.id === id)) throw new Error('scene-gone');
+  return scenes.map((s) => (s.id === id ? { ...s, ...changes } : s));
+};
+
+export const sceneProblem = (error) => ({
+  'scene-limit': 'There are 30 scenes already. Delete one first.',
+  'scene-gone': 'That scene was deleted on another device.',
+  'scene-conflict': 'Another device changed this scene. Cancel and open it again to see the latest version.',
+  'scene-on-screen': 'That scene is on screen now. Switch to another one first, then delete it.',
+  'last-live': 'The studio needs a Live scene to show the camera. Keep at least one.'
+}[error?.message] || 'Could not save. Check your connection and try again.');
+
+export const useStudioLibrary = (includeAssets = true) => {
   const [library, setLibrary] = useState(null);
   const [assets, setAssets] = useState(null);
 
@@ -47,12 +146,12 @@ export const useStudioLibrary = () => {
     setLibrary(DEFAULT_LIBRARY);
   }), []);
 
-  useEffect(() => onSnapshot(collection(db, 'liveStudioAssets'), (snap) => {
+  useEffect(() => includeAssets ? onSnapshot(collection(db, 'liveStudioAssets'), (snap) => {
     setAssets(snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || '')));
   }, (error) => {
     console.error('Error loading studio graphics:', error);
     setAssets([]);
-  }), []);
+  }) : undefined, [includeAssets]);
 
   // Replace one list (e.g. lowerThirds), or the stream details, in the shared library
   const saveList = useCallback(async (key, list) => {
@@ -104,6 +203,25 @@ export const addAsset = async (kind, file) => {
 
 export const removeAsset = (id) => deleteDoc(doc(db, 'liveStudioAssets', id));
 
+// Why a graphic can't be deleted yet ('' when it can)
+export const graphicInUse = (asset, control, scenes) => {
+  if (control?.[asset.kind] === asset.id) return `“${asset.name}” is on screen now. Hide it first, then delete it.`;
+  const scene = asset.kind === 'background' && (scenes || []).find((s) => s.backgroundId === asset.id);
+  return scene ? `“${asset.name}” is the background of the “${scene.name}” scene. Choose another one there first.` : '';
+};
+
+// Delete a graphic from the Studio Remote, unless it's in use (checked again as it's deleted)
+export const deleteRemoteGraphic = async (asset) => {
+  await runTransaction(db, async tx => {
+    const control = (await tx.get(controlRef())).data();
+    const scenes = (await tx.get(libraryRef())).data()?.scenes;
+    const reason = graphicInUse(asset, control, scenes);
+    if (reason) throw Object.assign(new Error(reason), { inUse: true });
+    tx.delete(doc(db, 'liveStudioAssets', asset.id));
+  });
+  if (asset.storagePath) await deleteObject(storageRef(storage, asset.storagePath)).catch(() => {});
+};
+
 // ---------- What's on screen now (liveStudio/control) ----------
 // Shared by every open studio, so a co-host on another computer can switch scenes, layouts,
 // graphics and captions while the streaming computer sends the video.
@@ -152,11 +270,29 @@ export const DEFAULT_CONTROL = {
   lowerThird: null,
   ticker: null,
   qr: null,
+  micMute: null, // { muted, at } from the Studio Remote; the streaming computer applies each new one
   micVolume: 1, // the streaming computer's microphone volume: 1 = normal, up to 20
   phoneToken: '' // the phone camera link (livePhoneLinks/<token>), shared so a co-host can show its QR code
 };
 
 const controlRef = () => doc(db, 'liveStudio', 'control');
+
+// What to put in control to show a scene. A Media scene also starts its video.
+export const sceneChanges = (s) => ({
+    sceneId: s.id,
+    sceneEndsAt: s.kind === 'countdown' ? Date.now() + (Number(s.minutes) || 5) * 60000 : 0,
+    ...(s.kind === 'media' && s.videoId ? { clip: { id: s.videoId, startedAt: Date.now(), sceneId: s.id } } : {})
+  });
+
+// Transactions fail offline so a tap can't be queued for a later service.
+export const sendRemoteChange = (uid, changes, expires) =>
+  runTransaction(db, async (tx) => {
+    const snapshot = await tx.get(controlRef());
+    if (Date.now() >= expires) throw new Error('Preview expired');
+    tx.set(controlRef(), {
+      ...changes(snapshot.data() || {}), updatedAt: new Date().toISOString(), updatedBy: uid
+    }, { merge: true });
+  });
 
 export const useStudioControl = (uid) => {
   const [control, setControl] = useState(DEFAULT_CONTROL);
@@ -207,8 +343,10 @@ const describeVideo = (file) => new Promise((resolve, reject) => {
   const url = URL.createObjectURL(file);
   const video = document.createElement('video');
   video.muted = true;
+  video.playsInline = true;
   video.preload = 'auto';
-  const done = (result, error) => { URL.revokeObjectURL(url); if (error) reject(error); else resolve(result); };
+  const timer = setTimeout(() => done(null, new Error('That video took too long to open. Try again, or use an MP4 (H.264) file.')), 30000);
+  const done = (result, error) => { clearTimeout(timer); URL.revokeObjectURL(url); if (error) reject(error); else resolve(result); };
   video.onloadedmetadata = () => { video.currentTime = Math.min(1, (video.duration || 2) / 2); };
   video.onseeked = () => {
     const canvas = document.createElement('canvas');
@@ -272,6 +410,20 @@ export const addGifOverlay = async (file, onProgress) => {
   });
   return id;
 };
+
+// Add a logo, overlay or background: a picture, an animated GIF overlay, or a video background.
+// onProgress (0 to 1) is only called for the ones that go to Storage.
+export const GRAPHIC_FILES = {
+  logo: 'image/png,image/jpeg,image/webp',
+  overlay: 'image/png,image/jpeg,image/webp,image/gif,.gif',
+  background: 'image/png,image/jpeg,image/webp,video/mp4,video/quicktime,video/webm,.mp4,.mov,.m4v,.webm'
+};
+export const isVideoFile = (file) => !!file && ((file.type || '').startsWith('video/') || /\.(mp4|mov|m4v|webm)$/i.test(file.name || ''));
+export const addGraphic = (kind, file, onProgress) => (
+  kind === 'background' && isVideoFile(file) ? addVideo(file, onProgress, 'background')
+    : kind === 'overlay' && isGifFile(file) ? addGifOverlay(file, onProgress)
+      : addAsset(kind, file)
+);
 
 export const isGifAsset = (asset) => /\.gif$/i.test(asset?.storagePath || '');
 

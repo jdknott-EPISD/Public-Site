@@ -21,3 +21,4 @@ export { liveStream } from './liveStream';
 export { youtubeOAuthCallback } from './youtube';
 export { facebookOAuthCallback } from './facebook';
 export { liveStudioVideo } from './liveStudioVideo';
+export { announcementVideo } from './announcementVideo';

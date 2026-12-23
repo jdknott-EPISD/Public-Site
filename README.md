@@ -11,6 +11,8 @@ A free, open-source website for a church: a bilingual (English/Español) public 
   - **Owners** invite people and can remove access.
   - **Admins** (everyone invited) add calendar events, edit the church's newsletters, view form responses and RSVPs, and manage the church's public share page.
 - **Newsletter builder**: shared newsletters with sections, custom forms, RSVPs and polls, automatic Spanish/English translation (Google Cloud Translation), and optional email notifications.
+- **Studio Remote** (`/admin/remote`): run the stream from a phone, tablet or another computer, in the browser (nothing to install; add it to the home screen to open it like an app). See the preview, switch scenes and layouts, mute the microphone, show captions and chat messages, pair phone cameras, and add, edit or delete scenes, layouts and graphics.
+- **Church TV** (`/tv`): pictures and videos that loop full screen on a TV in the building. Members change them from **Manage Announcements** (order, first and last day, seconds per picture, sound for videos). The TV checks for changes every minute and keeps playing if the internet goes out.
 - **Live Studio** (`/admin/live`): multistreaming much like Restream Studio:
   - Camera, microphone, **screen sharing**, and several layouts (camera only, screen only, screen with the camera in a corner, side by side, …) with box position, size and style options. **Custom layouts**: draw your own (saved for every computer). Clicking a layout shows a **preview** first ("not on air"), then **Set layout** puts it on the stream; camera, screen and phone boxes are colored blue, green and yellow.
   - **Scenes**: a countdown before the service (drag it anywhere, pick its number size and font), title cards (Welcome, Thank you), the live camera and screen.
@@ -20,6 +22,7 @@ A free, open-source website for a church: a bilingual (English/Español) public 
   - **Phone camera**: scan a QR code with a phone and its camera (and, if you like, its microphone) becomes a second camera, straight to the streaming computer. Show it with the webcam, with a shared screen, or all three at once; the studio can mute the phone's mic on its own.
   - **Record to the computer**: GO LIVE asks whether to save an MP4 recording; with no channels ticked it only records.
   - **Lower third styles** (Classic, Cream & serif, Navy & gold, Teal tech, Clean slate) with optional matching frames, **animated GIF overlays**, and **moving (video) backgrounds**.
+  - **One streaming computer at a time**: a second one opens as a co-host, and can take over unless the first is live.
   - **Co-host**: a second computer switches scenes, layouts, graphics and captions while the streaming computer sends the video. The co-host sees a **live preview** from the streaming computer, which can **pop out** into a floating window that stays on top of slides.
   - **Microphone volume** up to 2000%, with a limiter so loud boosts don't crackle.
   - **Automatic YouTube/Facebook setup**: once connected, GO LIVE creates the YouTube broadcast and the Facebook live video itself. Plain stream keys (any RTMP service, such as Twitch) work too.
@@ -44,6 +47,7 @@ Firebase needs the pay-as-you-go **Blaze** plan for Cloud Functions, but a churc
 ```
 public/                 The public website (plain HTML/CSS/JS)
   index.html            Page content (all sections, both languages)
+  tv.html, tv-sw.js     The church TV page (/tv) and its offline copy
   privacy.html          Privacy policy (needed for the YouTube/Facebook apps)
   css/styles.css        Styles; edit the color tokens in :root to rebrand
   js/main.js            EN/ES toggle, mobile menu, events calendar, live band
@@ -53,7 +57,7 @@ public/                 The public website (plain HTML/CSS/JS)
   app/                  Built members app (generated on deploy; not in git)
 app/                    Members area (React + Vite + Tailwind)
 functions/              Cloud Functions: invites, members, newsletter translation, poll tallies,
-                        emails, live stream state, YouTube/Facebook setup, live chat, video clips
+                        emails, live stream state, YouTube/Facebook setup, live chat, video clips, TV videos
 firestore.rules         Who can read and write which data
 storage.rules           Who can upload images and clips
 scripts/                create-owner-invite.mjs: creates the first owner's invite link
@@ -80,6 +84,7 @@ The short version (see [SETUP.md](SETUP.md) for every click):
    | `functions/src/siteConfig.ts` | `SITE_URL`, `FIREBASE_PROJECT_ID`, `CHURCH_NAME`, `TIME_ZONE`, `ALLOWED_ORIGINS` |
    | `.firebaserc` | Your Firebase project id |
    | `public/index.html` | Church name, service times, address, phone, map, links, text in both languages |
+   | `public/tv.html` | `FIREBASE_PROJECT_ID` and the church name |
    | `public/privacy.html` | Church name, contact details, policy text |
    | `public/images/` | `logo.png` and `hero-church.jpg` |
 

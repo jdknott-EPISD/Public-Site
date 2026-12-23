@@ -9,11 +9,13 @@ const Login = React.lazy(() => import('./components/auth/Login'));
 const InviteSetup = React.lazy(() => import('./components/auth/InviteSetup'));
 const DashboardWrapper = React.lazy(() => import('./components/admin/DashboardWrapper'));
 const EventsManager = React.lazy(() => import('./components/admin/EventsManager'));
+const AnnouncementsManager = React.lazy(() => import('./components/admin/AnnouncementsManager'));
 const MembersManager = React.lazy(() => import('./components/admin/MembersManager'));
 const Profile = React.lazy(() => import('./components/admin/Profile'));
 const NewsletterManager = React.lazy(() => import('./components/admin/NewsletterManager'));
 const NewsletterEditorWrapper = React.lazy(() => import('./components/admin/NewsletterEditorWrapper'));
 const FormResponses = React.lazy(() => import('./components/admin/FormResponses'));
+const StudioRemote = React.lazy(() => import('./components/admin/StudioRemote'));
 const LiveStudio = React.lazy(() => import('./components/admin/LiveStudio'));
 const PhoneCameraPage = React.lazy(() => import('./components/live/PhoneCameraPage'));
 const SharePage = React.lazy(() => import('./components/share/SharePage'));
@@ -45,9 +47,11 @@ function App() {
             <Route path="/admin" element={<Navigate to="/admin/dashboard" replace />} />
             <Route path="/admin/dashboard" element={member(<DashboardWrapper />)} />
             <Route path="/admin/events" element={member(<EventsManager />)} />
+            <Route path="/admin/announcements" element={member(<AnnouncementsManager />)} />
             <Route path="/admin/newsletter" element={member(<NewsletterManager />)} />
             <Route path="/admin/newsletter/:newsletterId" element={member(<NewsletterEditorWrapper />)} />
             <Route path="/admin/form-responses" element={member(<FormResponses />)} />
+            <Route path="/admin/remote" element={member(<StudioRemote />)} />
             <Route path="/admin/live" element={member(<LiveStudio />)} />
             <Route path="/admin/profile" element={member(<Profile />)} />
             <Route path="/admin/members" element={member(<MembersManager />, { ownerOnly: true })} />

@@ -21,15 +21,28 @@ export const WIDTH = 1280;
 export const HEIGHT = 720;
 const FPS = 30;
 
-// Icons are drawn from these boxes (fractions of the frame) in the layout picker
+// Icons are drawn from these boxes (fractions of the frame) in the layout picker.
+// Two-box layouts put the screen in the main (first) box, or the camera when cameraFirst.
 export const LAYOUTS = [
   { id: 'camera', label: 'Camera only', boxes: [[0, 0, 1, 1]] },
   { id: 'screen', label: 'Screen only', boxes: [[0, 0, 1, 1]], needsScreen: true },
   { id: 'pip', label: 'Screen with camera in the corner', boxes: [[0, 0, 1, 1], [0.7, 0.66, 0.26, 0.28]], needsScreen: true },
+  { id: 'pipLarge', label: 'Screen with a large camera in the corner', boxes: [[0, 0, 1, 1], [0.575, 0.556, 0.4, 0.4]], needsScreen: true },
   { id: 'side', label: 'Screen large, camera beside', boxes: [[0, 0.1, 0.66, 0.8], [0.69, 0.25, 0.31, 0.5]], needsScreen: true },
   { id: 'split', label: 'Screen and camera, same size', boxes: [[0, 0.2, 0.49, 0.6], [0.51, 0.2, 0.49, 0.6]], needsScreen: true },
   { id: 'splitTall', label: 'Screen and camera, equal halves (full height)', boxes: [[0, 0, 0.49, 1], [0.51, 0, 0.49, 1]], needsScreen: true },
-  { id: 'cameraPip', label: 'Camera with screen in the corner', boxes: [[0, 0, 1, 1], [0.7, 0.66, 0.26, 0.28]], needsScreen: true },
+  { id: 'thirds', label: 'Screen two-thirds, camera one-third', boxes: [[0.02, 0.03, 0.63, 0.94], [0.67, 0.03, 0.31, 0.94]], needsScreen: true },
+  { id: 'cameraPip', label: 'Camera with screen in the corner', boxes: [[0, 0, 1, 1], [0.7, 0.66, 0.26, 0.28]], needsScreen: true, cameraFirst: true },
+  { id: 'news', label: 'Camera with screen in the top corner', boxes: [[0, 0, 1, 1], [0.555, 0.044, 0.42, 0.42]], needsScreen: true, cameraFirst: true },
+  { id: 'cameraSide', label: 'Camera large, screen beside', boxes: [[0, 0.1, 0.66, 0.8], [0.69, 0.25, 0.31, 0.5]], needsScreen: true, cameraFirst: true },
+  { id: 'cameraThirds', label: 'Camera two-thirds, screen one-third', boxes: [[0.02, 0.03, 0.63, 0.94], [0.67, 0.03, 0.31, 0.94]], needsScreen: true, cameraFirst: true },
+  // Phone large: these always show the pictures in sources (in box order), whatever the
+  // screen/phone choice. Without the phone the camera takes its place; a box whose picture
+  // isn't on is left out. framed: drawn with a border, floating over the big picture.
+  { id: 'phoneCorner', label: 'Phone with a tiny screen in the corner', boxes: [[0, 0, 1, 1], [0.765, 0.746, 0.21, 0.21]], sources: ['phone', 'screen'], framed: [false, true], needsPhone: true },
+  { id: 'phoneTop', label: 'Phone with a tiny screen at the top', boxes: [[0, 0, 1, 1], [0.765, 0.044, 0.21, 0.21]], sources: ['phone', 'screen'], framed: [false, true], needsPhone: true },
+  { id: 'phoneSide', label: 'Phone large, tiny screen beside', boxes: [[0.019, 0.12, 0.76, 0.76], [0.8, 0.41, 0.18, 0.18]], sources: ['phone', 'screen'], needsPhone: true },
+  { id: 'phoneStack', label: 'Phone with a tiny screen and camera', boxes: [[0, 0, 1, 1], [0.765, 0.044, 0.21, 0.21], [0.765, 0.746, 0.21, 0.21]], sources: ['phone', 'screen', 'camera'], framed: [false, true, true], needsPhone: true },
   // Only offered while a screen is shared and both the webcam and a phone camera are on
   { id: 'trio', label: 'Screen large, webcam and phone beside it', boxes: [[0, 0.12, 0.66, 0.76], [0.69, 0.14, 0.31, 0.34], [0.69, 0.52, 0.31, 0.34]], needsScreen: true, needsThree: true }
 ];
@@ -38,8 +51,11 @@ export const LAYOUTS = [
 export const placementOf = (placement, layout) => {
   const defaults = {
     side: { pos: 'right-center', size: 30 },
+    cameraSide: { pos: 'right-center', size: 30 },
     pip: { pos: 'bottom-end', size: 27 },
-    cameraPip: { pos: 'bottom-end', size: 30 }
+    pipLarge: { pos: 'bottom-end', size: 40 },
+    cameraPip: { pos: 'bottom-end', size: 30 },
+    news: { pos: 'top-end', size: 42 }
   };
   const chosen = { ...defaults[layout], ...((placement || {})[layout] || {}) };
   const [side, align] = String(chosen.pos).split('-');
@@ -48,6 +64,12 @@ export const placementOf = (placement, layout) => {
     align: ['start', 'center', 'end'].includes(align) ? align : 'center',
     size: Math.min(45, Math.max(10, Number(chosen.size) || 30)) / 100
   };
+};
+
+// A phone-large layout's pictures in box order; swap trades the two of a two-box one
+export const fixedSources = (layout, swap = false) => {
+  const sources = [...(layout?.sources || [])];
+  return swap && sources.length === 2 ? sources.reverse() : sources;
 };
 
 // The trio layout's pictures, big box first, after turning it clockwise trioTurn times
@@ -65,6 +87,11 @@ export const trioOrder = (trioTurn) => {
 // bottom: space taken by the ticker
 export const layoutGeometry = (layout, placement, bottom = 0) => {
   const pad = 24;
+  // Phone-large layouts: boxes as listed (slot = box number)
+  const fixed = LAYOUTS.find((l) => l.id === layout && l.sources);
+  if (fixed) {
+    return fixed.boxes.map(([x, y, w, h], i) => ({ slot: i, x: x * WIDTH, y: y * HEIGHT, w: w * WIDTH, h: h * HEIGHT, framed: !!fixed.framed?.[i] }));
+  }
   if (layout === 'camera' || layout === 'screen') return [{ slot: layout, x: 0, y: 0, w: WIDTH, h: HEIGHT }];
   if (layout === 'trio') {
     const sw = Math.round(WIDTH * 0.3);
@@ -81,7 +108,7 @@ export const layoutGeometry = (layout, placement, bottom = 0) => {
     ];
   }
   const box = (slot, x, y, w, h, framed = false) => ({ slot, x, y, w, h, framed });
-  if (layout === 'pip' || layout === 'cameraPip') {
+  if (['pip', 'pipLarge', 'cameraPip', 'news'].includes(layout)) {
     // Full frame, plus a framed small box floating at the chosen spot (above the ticker)
     const { side, align, size } = placementOf(placement, layout);
     const w = Math.round(WIDTH * size);
@@ -100,7 +127,7 @@ export const layoutGeometry = (layout, placement, bottom = 0) => {
     }
     return [box('first', 0, 0, WIDTH, HEIGHT), box('second', x, y, w, h, true)];
   }
-  if (layout === 'side') {
+  if (layout === 'side' || layout === 'cameraSide') {
     // The small box sits beside the big one; making it bigger makes the big one smaller
     const { side, align, size } = placementOf(placement, layout);
     const sw = Math.round(WIDTH * size);
@@ -124,6 +151,12 @@ export const layoutGeometry = (layout, placement, bottom = 0) => {
     const w = (WIDTH - pad * 3) / 2;
     const h = HEIGHT - bottom - pad * 2;
     return [box('first', pad, pad, w, h), box('second', pad * 2 + w, pad, w, h)];
+  }
+  if (layout === 'thirds' || layout === 'cameraThirds') {
+    // Full height: the main box two-thirds of the width, the other one-third
+    const h = HEIGHT - bottom - pad * 2;
+    const big = Math.round((WIDTH - pad * 3) * 2 / 3);
+    return [box('first', pad, pad, big, h), box('second', pad * 2 + big, pad, WIDTH - pad * 3 - big, h)];
   }
   if (layout === 'split') {
     const w = (WIDTH - pad * 3) / 2;
@@ -178,10 +211,13 @@ const hasFrame = (video) => video.srcObject && video.readyState >= 2 && video.vi
 
 // Draw a picture into the box: 'cover' fills it (cropping), 'contain' shows all of it
 // mirror: flip left-to-right (like looking in a mirror)
-const drawFit = (ctx, src, sw, sh, x, y, w, h, fit, mirror = false) => {
-  const scale = fit === 'cover' ? Math.max(w / sw, h / sh) : Math.min(w / sw, h / sh);
-  const dw = sw * scale;
-  const dh = sh * scale;
+// zoom > 1 draws only the middle of the picture (a phone camera that can't zoom itself)
+const drawFit = (ctx, src, sw, sh, x, y, w, h, fit, mirror = false, zoom = 1) => {
+  const cw = sw / zoom;
+  const ch = sh / zoom;
+  const scale = fit === 'cover' ? Math.max(w / cw, h / ch) : Math.min(w / cw, h / ch);
+  const dw = cw * scale;
+  const dh = ch * scale;
   ctx.save();
   ctx.beginPath();
   ctx.rect(x, y, w, h);
@@ -190,7 +226,7 @@ const drawFit = (ctx, src, sw, sh, x, y, w, h, fit, mirror = false) => {
     ctx.translate(x * 2 + w, 0);
     ctx.scale(-1, 1);
   }
-  ctx.drawImage(src, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+  ctx.drawImage(src, (sw - cw) / 2, (sh - ch) / 2, cw, ch, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
   ctx.restore();
 };
 
@@ -303,6 +339,7 @@ export class StudioMixer {
     this.screenVideo = makeMedia(this.host, 'video');
     // A phone camera (utils/phoneCamera.js): can fill the screen's box instead of the screen
     this.phoneVideo = makeMedia(this.host, 'video');
+    this.phoneZoom = 1;
     this.musicEl = makeMedia(this.host, 'audio');
     // Video clips (intros, outros): full screen with their own sound, into the stream only
     this.clipEl = makeMedia(this.host, 'video');
@@ -429,6 +466,9 @@ export class StudioMixer {
       this.phoneSource.connect(this.phoneAnalyser);
     }
   }
+
+  // Zoom the phone's picture here, when the phone asks for it and can't zoom its camera (1 to 5)
+  setPhoneZoom(zoom) { this.phoneZoom = Math.min(5, Math.max(1, Number(zoom) || 1)); }
 
   // Muting the phone in the studio (separate from the computer's microphone)
   setPhoneMuted(muted) { this.phoneGain.gain.value = muted ? 0 : 1; }
@@ -588,7 +628,8 @@ export class StudioMixer {
         ctx.fillStyle = '#000';
         ctx.fillRect(x, y, w, h);
       }
-      drawFit(ctx, video, video.videoWidth, video.videoHeight, x, y, w, h, fit, video === this.cameraVideo && !!this.state.mirrorCamera);
+      drawFit(ctx, video, video.videoWidth, video.videoHeight, x, y, w, h, fit, video === this.cameraVideo && !!this.state.mirrorCamera,
+        video === this.phoneVideo ? this.phoneZoom : 1);
     } else {
       ctx.fillStyle = 'rgba(255,255,255,0.08)';
       ctx.fillRect(x, y, w, h);
@@ -630,6 +671,10 @@ export class StudioMixer {
       return;
     }
     const chosen = LAYOUTS.find((l) => l.id === this.state.layout);
+    if (chosen?.sources) {
+      this.drawFixedLayout(chosen);
+      return;
+    }
     // The three-picture layout needs all three; without them, side by side if there's a second
     // picture, otherwise just the camera (never an empty box). An unknown layout (a custom one
     // that was deleted) is camera only.
@@ -637,8 +682,8 @@ export class StudioMixer {
     this.slots = []; // where each source is drawn, for drag-to-swap on the preview
 
     // Two-box layouts have a main slot and a second slot. Normally the screen is in the main
-    // slot (camera in the main slot for cameraPip); "swap" trades them.
-    const cameraFirst = (layout === 'cameraPip') !== !!this.state.swap;
+    // slot (the camera for cameraFirst layouts); "swap" trades them.
+    const cameraFirst = !!LAYOUTS.find((l) => l.id === layout)?.cameraFirst !== !!this.state.swap;
     const first = cameraFirst ? cam : screen;
     const second = cameraFirst ? screen : cam;
     // A sideways phone fills its box like the camera; an upright one is shown whole
@@ -693,6 +738,34 @@ export class StudioMixer {
         place(b.slot === 'first' ? first : second, b.x, b.y, b.w, b.h, b.framed);
       });
     }
+  }
+
+  // A phone-large layout (LAYOUTS with sources). Without the phone, the camera takes its place
+  // (and isn't shown twice); a box whose picture isn't on is left out.
+  drawFixedLayout(layout) {
+    const videos = { camera: this.cameraVideo, screen: this.screenVideo, phone: this.phoneVideo };
+    const phoneOn = hasFrame(this.phoneVideo);
+    const radiusOf = (value) => (Number.isFinite(Number(value)) ? Number(value) : 12);
+    const showing = (source) => hasFrame(videos[source === 'phone' && !phoneOn ? 'camera' : source]);
+    // Swapped, the big box shows the screen; with no screen shared, swap waits (never an empty big box)
+    let sources = fixedSources(layout, this.state.swap);
+    if (this.state.swap && !showing(sources[0])) sources = fixedSources(layout);
+    const used = new Set();
+    this.slots = [];
+    layoutGeometry(layout.id).forEach((g, i) => {
+      const source = sources[i] === 'phone' && !phoneOn ? 'camera' : sources[i];
+      const video = videos[source];
+      if (used.has(source) || !hasFrame(video)) return;
+      used.add(source);
+      const full = g.w >= WIDTH - 1 && g.h >= HEIGHT - 1;
+      // A shared screen and an upright phone are shown whole; a sideways phone and the camera fill their box
+      const fit = source === 'screen' || (source === 'phone' && video.videoWidth < video.videoHeight * 1.2) ? 'contain' : 'cover';
+      const radius = full ? 0 : radiusOf(source === 'screen' ? this.state.screenRadius : this.state.cameraRadius);
+      if (g.framed) this.drawFramedVideo(video, g.x, g.y, g.w, g.h, fit, radius);
+      else this.drawVideoBox(video, g.x, g.y, g.w, g.h, fit, radius);
+      this.slots.push({ source, x: g.x, y: g.y, w: g.w, h: g.h });
+    });
+    if (!used.size) this.drawCenteredLogo(0.32);
   }
 
   // A custom layout: each box (fractions of the frame) shows its source, in order (last on top).
@@ -775,11 +848,13 @@ export class StudioMixer {
     }
     const lines = (text || '').split('\n').map((l) => l.trim()).filter(Boolean);
     const hasBig = !!big;
+    // A scene can leave the logo out (its Logo box unticked); its words then sit in the middle
+    const logoOff = !!this.state.scene?.logoOff;
     ctx.textAlign = 'center';
     // A soft glow that contrasts with the text: dark behind light text, light behind dark text
     const glowFor = (color) => (isDark(color) ? 'rgba(255,255,255,0.55)' : 'rgba(0,0,0,0.45)');
     if (!hasBig) {
-      this.drawCenteredLogo(0.3, -HEIGHT * 0.1);
+      if (!logoOff) this.drawCenteredLogo(0.3, -HEIGHT * 0.1);
     } else {
       const { family, weight, size: numberFont } = this.countdownFont(big, numberSize, numberFontId);
       const face = { weight };
@@ -788,7 +863,7 @@ export class StudioMixer {
       // The logo gets what's left (at most its normal size); too small and it's left out
       const logoMax = HEIGHT * 0.22;
       const logoH = Math.min(logoMax, HEIGHT - 50 - numberFont - wordsH - 30);
-      const showLogo = logoH >= 50 && (this.state.logo || this.churchLogo);
+      const showLogo = !logoOff && logoH >= 50 && (this.state.logo || this.churchLogo);
       const total = (showLogo ? logoH + 30 : 0) + numberFont + wordsH;
       let y = Math.max(20, (HEIGHT - total) / 2);
       if (showLogo) {
@@ -820,6 +895,10 @@ export class StudioMixer {
     ctx.shadowBlur = 12;
     ctx.textBaseline = 'middle';
     let y = HEIGHT * 0.62;
+    if (logoOff) {
+      const linesH = lines.reduce((t, _, i) => t + (i === 0 ? 46 : 32) * 1.45, 0);
+      y = (HEIGHT - linesH) / 2 + (46 * 1.45) / 2;
+    }
     lines.forEach((line, i) => {
       const size = fitFont(ctx, line, i === 0 ? 600 : 400, i === 0 ? 46 : 32, WIDTH - 160);
       ctx.fillText(line, WIDTH / 2, y);
@@ -1032,3 +1111,17 @@ export class StudioMixer {
     this.canvas.remove();
   }
 }
+
+// Where the stream draws a countdown's numbers (fractions of the frame), for moving them from a
+// device that isn't drawing the stream. Runs the mixer's own drawCard on a spare canvas.
+export const countdownNumbersBox = (scene, text) => {
+  const canvas = document.createElement('canvas');
+  canvas.width = WIDTH;
+  canvas.height = HEIGHT;
+  const mixer = Object.assign(Object.create(StudioMixer.prototype), {
+    ctx: canvas.getContext('2d'), state: { scene, logo: null }, churchLogo: true, drawCenteredLogo: () => {}
+  });
+  mixer.drawCard(scene.text, text, '#ffffff', '', scene.numberSize || 1, scene.numberFont || '', scene.numberPos || null);
+  const b = mixer.countdownBox;
+  return { x: b.x / WIDTH, y: b.y / HEIGHT, w: b.w / WIDTH, h: b.h / HEIGHT };
+};

@@ -23,6 +23,13 @@ const TILES = [
     svgPath: 'M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z'
   },
   {
+    id: 'announcements',
+    to: '/admin/announcements',
+    title: 'Manage Announcements',
+    description: 'Change the pictures and videos that loop on the church TV',
+    svgPath: 'M4 5h16a1 1 0 011 1v10a1 1 0 01-1 1H4a1 1 0 01-1-1V6a1 1 0 011-1z M8 21h8 M12 17v4 M6.5 14l3.5-4 2.5 3 2-2 3 3'
+  },
+  {
     id: 'form-responses',
     to: '/admin/form-responses',
     title: 'Responses',
@@ -35,6 +42,13 @@ const TILES = [
     title: 'Live Studio',
     description: 'Go live on YouTube, Facebook, and more at once',
     svgPath: 'M15 10l4.55-2.28A1 1 0 0121 8.62v6.76a1 1 0 01-1.45.9L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z'
+  },
+  {
+    id: 'remote',
+    to: '/admin/remote',
+    title: 'Studio Remote',
+    description: 'Watch the preview and switch scenes from your phone',
+    svgPath: 'M8 2h8a2 2 0 012 2v16a2 2 0 01-2 2H8a2 2 0 01-2-2V4a2 2 0 012-2z M11 18h2 M10 6h4'
   },
   {
     id: 'members',
